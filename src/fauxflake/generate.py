@@ -455,7 +455,11 @@ class TableSQL:
             parent = self.spec.tables[d["ref"].upper()]
             skew = float(d.get("skew", 1.0))
             idx = f"floor(pow({self.u(col)}, {skew!r}) * greatest(_pc_{col}, 1))::bigint"
-            if parent.key[1].get("of"):  # readings of a few things: one of them
+            if parent.key[1].get("of") and d.get("per_parent") and self.base == "g":
+                # the things themselves (the live table beside its snapshot), each with no more rows than a test
+                # allows: the first are the few the readings are of, the rest have no readings yet
+                idx = f"(g // {max(int(d['per_parent']), 1)})::bigint"
+            elif parent.key[1].get("of"):  # readings of a few things: one of them
                 idx = f"floor({self.u(col)} * {int(parent.key[1]['of'])})::bigint"
             elif d.get("first"):  # inside a document: one of the parent's first rows
                 idx = f"floor({self.u(col)} * {int(d['first'])})::bigint"

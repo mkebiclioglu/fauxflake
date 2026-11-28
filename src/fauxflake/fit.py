@@ -2941,7 +2941,7 @@ class Fitter:
         if not changed and getattr(self, "project", None) is not None:
             # nothing left to narrow: the model keeps a row a day for each row it reads, for as long as the history
             # runs, or is simply too wide for this machine at these volumes (forty tables joined, six hundred columns
-            # grouped). A tenth of the rows, then (down to a handful a day), and only in a real build: a trial pass
+            # grouped). A tenth of the rows, then (down to a row a day), and only in a real build: a trial pass
             # runs on a few hundred rows whatever the volumes say.
             model = self.nodes.get(sql_key, {}).get("name", sql_key)
             # a table is cut once a round: the failure reaches more than one lesson, and a model and the tests
@@ -2952,9 +2952,10 @@ class Fitter:
                     continue
                 volume = self.tables[table].setdefault("volume", {})
                 rows = float(volume.get("rows_per_day", 1000))
-                if rows > 20:
+                if rows > 1:
+                    # (down to a row a day: over years of history that is still a thousand rows and more)
                     cut.add((table, n_round))
-                    volume["rows_per_day"] = max(20, int(rows / 10))
+                    volume["rows_per_day"] = max(1, int(rows / 10))
                     self.retyped.add(table)
                     changed = True
             if changed:

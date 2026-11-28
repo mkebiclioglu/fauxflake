@@ -2545,6 +2545,7 @@ def analyse(manifest: dict, database: str) -> Analysis:
     gated: list[tuple[tuple[str, str], str]] = []  # (a column, the rule about the row that holds wherever it is not null)
     said_text: set[tuple[str, str]] = set()  # columns a test says are text of a given shape, whatever the reading took them for
     keys: dict[str, str] = {}
+    keyed: dict[str, dict[str, int]] = {}  # table: {column: how many `unique` tests come down to it}
     ordered: list[tuple[tuple[str, str, str], tuple[str, str, str]]] = []  # (the later, the earlier) of two times a test compares
     together: list[tuple[str, list[str]]] = []  # (table, columns a test says are unique together)
     fks: dict[tuple[str, str], tuple[str, str]] = {}
@@ -2626,7 +2627,8 @@ def analyse(manifest: dict, database: str) -> Analysis:
         if not here:
             continue
         if meta["name"] == "unique":
-            keys.setdefault(here[0], here[1])
+            votes = keyed.setdefault(here[0], {})
+            votes[here[1]] = votes.get(here[1], 0) + 1
         elif meta["name"] == "accepted_values":
             kw = meta["kwargs"]
             accepted[here] = (kw.get("arguments") or kw).get("values") or []
@@ -2641,6 +2643,11 @@ def analyse(manifest: dict, database: str) -> Analysis:
             if other.get("resource_type") == "seed" and listed:
                 accepted.setdefault(here, listed[:200])  # every value must be one the seed lists: the project wrote them down
 
+    for table, votes in keyed.items():
+        # a dimension of a source's distinct values (`select distinct order_type`) is unique where the source is
+        # not: the key is the column most tests say is unique, the one named as keys are when as many say so
+        usual = (f"{table.split('.')[-1].rstrip('S')}_ID", "ID")
+        keys[table] = max(votes, key=lambda c: (votes[c], c in usual))
     tables: dict[str, dict] = {}
     assumed: list[str] = []
     keyless: list[str] = []
@@ -3631,6 +3638,7 @@ def update_spec(project, path: Path, database: str, emu, log=print) -> list[str]
                 # (one no model reads stays out if it was taken out)
                 columns[col] = gen
                 added.append(f"{name}.{col}")
+    rekeyed = rekey(tables, analysis)
     if analysis.spec["dbt"].get("role"):
         spec.setdefault("dbt", {}).setdefault("role", analysis.spec["dbt"]["role"])  # a role set by hand stays
     known = spec.get("udfs") or {}
@@ -3639,7 +3647,45 @@ def update_spec(project, path: Path, database: str, emu, log=print) -> list[str]
         spec["udfs"] = {**known, **stubs}
     path.write_text(header + yaml.safe_dump(spec, sort_keys=False, default_flow_style=None, width=110))
     notes = [f"added from the project's SQL: {', '.join(added[:12])}{' ...' if len(added) > 12 else ''}."] if added else []
+    if rekeyed:
+        notes.append(f"a table's own id had become a reference to another; keyed by it again, as the project's SQL says: {', '.join(rekeyed[:12])}"
+                     f"{' ...' if len(rekeyed) > 12 else ''}.")
     return notes + _fit(project, path, database, emu, manifest, analysis, log)
+
+
+def rekey(tables: dict, analysis: Analysis) -> list[str]:
+    """A spec an earlier `init` wrote can hold a table's own id as a reference to another table (GitLab's live
+    opportunities, by id, to the twenty things their snapshot is about: thirty thousand rows for twenty ids), where
+    the project's SQL, read now, makes that id the table's key. It is generated as the key again, the tables keyed
+    by the same ids (the snapshot) draw them from the same place, and what was taken for the key is generated as
+    the SQL says. Returns what changed, as `table.column`."""
+    keys = ("sequence", "hash_id")
+    changed: list[str] = []
+    for name, table in analysis.spec["tables"].items():
+        held = (tables.get(name) or {}).get("columns") or {}
+        fresh = table.get("columns") or {}
+        key = next((c for c, d in fresh.items() if d.get("gen") in keys), None)
+        now = next((c for c, d in held.items() if d.get("gen") in keys), None)
+        if not key or not now or key == now or (held.get(key) or {}).get("gen") != "fk":
+            continue
+        for col in (key, now):
+            if col in fresh:
+                held[col] = copy.deepcopy(fresh[col])
+                changed.append(f"{name}.{col}")
+        domain = fresh[key].get("domain")
+        for other, theirs in analysis.spec["tables"].items():
+            mine = (tables.get(other) or {}).get("columns") or {}
+            for col, gen in (theirs.get("columns") or {}).items():
+                if col not in mine or other == name:
+                    continue
+                if domain and gen.get("gen") in keys and gen.get("domain") == domain and mine[col].get("gen") == gen["gen"] \
+                        and mine[col].get("domain") != domain:
+                    mine[col]["domain"] = domain  # (keyed by the same ids: a snapshot of the table)
+                    changed.append(f"{other}.{col}")
+                elif gen.get("gen") == "fk" and str(gen.get("ref", "")).upper() == name and mine[col] in (guess(col, None), guess(col, "VARCHAR")):
+                    mine[col] = copy.deepcopy(gen)  # (made up only because it had nothing to refer to)
+                    changed.append(f"{other}.{col}")
+    return changed
 
 
 def _stub_note(stubs) -> str:  # noqa: ANN001

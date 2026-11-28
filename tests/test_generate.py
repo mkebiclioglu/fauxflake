@@ -146,6 +146,24 @@ def test_a_parent_has_no_more_rows_than_a_test_allows():
     assert most == 2 and orphans == 0
 
 
+def test_the_things_a_table_of_readings_is_about_are_each_once_where_a_test_says_so():
+    # GitLab's live opportunities referred by their own id to the twenty its snapshot holds readings of: thirty
+    # thousand rows for twenty ids, and every model that joined the live rows by id met fifteen hundred of them
+    from fauxflake.spec import Spec
+
+    table = {"volume": {"rows_per_day": 30, "weekly": [1] * 7}, "lateness": {"p": [0, 1], "seconds": [0, 1]}}
+    spec = Spec.from_raw({"seed": 42, "start": "2025-01-01", "tables": {
+        "RAW.SNAPSHOTS.OPPS": {**table, "grain": ["DAY", "ID"], "columns": {"ID": {"gen": "hash_id", "of": 5}, "DAY": {"gen": "event_time", "type": "DATE"}}},
+        "RAW.LIVE.OPPS": {**table, "columns": {"ID": {"gen": "fk", "ref": "RAW.SNAPSHOTS.OPPS", "skew": 1.5, "per_parent": 1}}},
+    }}, ".")
+    with serve() as emu:
+        Warehouse(emu, spec, 1.0).advance_to(datetime(2025, 1, 4))
+        cur = emu.cursor()
+        rows, ids = cur.execute("select count(*), count(distinct ID) from RAW.LIVE.OPPS").fetchone()
+        read = cur.execute("select count(distinct s.ID) from RAW.SNAPSHOTS.OPPS s join RAW.LIVE.OPPS l on l.ID = s.ID").fetchone()[0]
+    assert rows == ids > 5 and read == 5
+
+
 def test_a_grain_gives_one_row_a_day_for_each_listed_value():
     from fauxflake.spec import Spec
 

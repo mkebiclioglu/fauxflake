@@ -594,7 +594,8 @@ def test_a_row_a_day_model_that_still_does_not_finish_gets_a_tenth_of_the_rows()
     f.project = object()  # a real build
     assert f.runaway("m", "Out of Memory Error: could not allocate block")
     assert tables["RAW.P.EVENTS"]["volume"]["rows_per_day"] == 100 and columns["USER_ID"]["v"] == [1, 50]
-    assert f.runaway("m", "Out of Memory Error") and tables["RAW.P.EVENTS"]["volume"]["rows_per_day"] == 20  # down to a handful a day
+    assert f.runaway("m", "Out of Memory Error") and tables["RAW.P.EVENTS"]["volume"]["rows_per_day"] == 10
+    assert f.runaway("m", "Out of Memory Error") and tables["RAW.P.EVENTS"]["volume"]["rows_per_day"] == 1  # down to a row a day
     assert not f.runaway("m", "Out of Memory Error")
     tables["RAW.P.EVENTS"]["volume"]["rows_per_day"] = 1000
     f.n_round = 3  # in a build round the failure reaches more than one lesson: the rows are cut once

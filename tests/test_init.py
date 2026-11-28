@@ -429,6 +429,70 @@ def test_an_id_asked_for_by_name_through_a_foreign_key_exists_in_the_table_it_re
     assert spec["tables"]["RAW.S.SERVERS"]["columns"]["ID"] == {"gen": "hash_id", "named": ["93mykbogbjfrbbdqphx3zhze5c"]}
 
 
+def test_a_tables_key_is_what_most_unique_tests_come_down_to_not_a_dimension_of_its_distinct_values():
+    # a dimension of a table's distinct values (GitLab's dim_order_type) is unique where the table is not: the first
+    # `unique` test read decided the key, and that test could be the dimension's
+    from fauxflake.init import build_spec
+
+    def source(name, cols):
+        return {"database": "RAW", "schema": "S", "name": name, "identifier": name, "columns": {c: {"data_type": "VARCHAR"} for c in cols}}
+
+    def model(sql):
+        return {"resource_type": "model", "depends_on": {"nodes": []}, "relation_name": "A.B.M", "compiled_code": sql}
+
+    def unique(model_id, column):
+        return {"resource_type": "test", "attached_node": model_id, "column_name": column, "depends_on": {"nodes": [model_id]},
+                "test_metadata": {"name": "unique", "kwargs": {"column_name": column}}}
+
+    manifest = {
+        "sources": {"source.p.s.opportunity": source("opportunity", ["id", "order_type"]), "source.p.s.items": source("items", ["sku", "color"])},
+        "nodes": {
+            "model.p.dim_order_type": model("select distinct order_type as order_type_name from raw.s.opportunity"),
+            "model.p.opps": model("select id as opportunity_id, order_type from raw.s.opportunity"),
+            "model.p.dim_color": model("select distinct color as color_name from raw.s.items"),
+            "model.p.items": model("select sku as item_sku, color from raw.s.items"),
+            "test.p.a": unique("model.p.dim_order_type", "order_type_name"),
+            "test.p.b": unique("model.p.opps", "opportunity_id"),
+            "test.p.c": unique("model.p.dim_color", "color_name"),
+            "test.p.d": unique("model.p.items", "item_sku"),
+            "test.p.e": unique("model.p.items", "item_sku"),
+        },
+    }
+    tables = build_spec(manifest, "A")[0]["tables"]
+    assert tables["RAW.S.OPPORTUNITY"]["columns"]["ID"]["gen"] == "hash_id"  # as many tests, and named as keys are
+    assert tables["RAW.S.OPPORTUNITY"]["columns"]["ORDER_TYPE"]["gen"] != "hash_id"
+    assert tables["RAW.S.ITEMS"]["columns"]["SKU"]["gen"] == "hash_id"  # more tests
+    assert tables["RAW.S.ITEMS"]["columns"]["COLOR"]["gen"] != "hash_id"
+
+
+def test_a_refit_gives_back_its_key_to_a_table_whose_own_id_had_become_a_reference():
+    # GitLab's spec: the opportunities keyed by their order type, and their id a reference to the twenty things the
+    # snapshot is about; thirty thousand rows for twenty ids
+    from fauxflake.init import Analysis, guess, rekey
+
+    live, snap, sow = "RAW.SF.OPPORTUNITY", "RAW.SNAPSHOTS.OPPORTUNITY_SNAPSHOTS", "RAW.SF.STATEMENT_OF_WORK"
+    named = ["0064M00000WtZKUQA3"]
+    tables = {
+        live: {"columns": {"ID": {"gen": "fk", "ref": snap, "skew": 1.5, "type": "VARCHAR"},
+                           "ORDER_TYPE": {"gen": "hash_id", "named": ["1. New - First Order", "3. Growth"]}, "AMOUNT": {"gen": "dist"}}},
+        snap: {"columns": {"ID": {"gen": "hash_id", "of": 20, "named": named}}},
+        sow: {"columns": {"ID": {"gen": "hash_id"}, "OPPORTUNITY__C": guess("OPPORTUNITY__C", None)}},
+    }
+    fresh = {
+        live: {"columns": {"ID": {"gen": "hash_id", "domain": live, "named": named}, "ORDER_TYPE": {"gen": "template", "templates": ["3. Growth"]}}},
+        snap: {"columns": {"ID": {"gen": "hash_id", "domain": live, "of": 20, "named": named}}},
+        sow: {"columns": {"ID": {"gen": "hash_id"}, "OPPORTUNITY__C": {"gen": "fk", "ref": live, "skew": 1.5}}},
+    }
+    changed = rekey(tables, Analysis({"tables": fresh}, [], lambda *a: None))
+    assert tables[live]["columns"]["ID"] == fresh[live]["columns"]["ID"]
+    assert tables[live]["columns"]["ORDER_TYPE"] == {"gen": "template", "templates": ["3. Growth"]}
+    assert tables[live]["columns"]["AMOUNT"] == {"gen": "dist"}  # (what the fit learned about the rest stays)
+    assert tables[snap]["columns"]["ID"] == {"gen": "hash_id", "of": 20, "named": named, "domain": live}  # the same ids
+    assert tables[sow]["columns"]["OPPORTUNITY__C"] == {"gen": "fk", "ref": live, "skew": 1.5}
+    assert set(changed) == {f"{live}.ID", f"{live}.ORDER_TYPE", f"{snap}.ID", f"{sow}.OPPORTUNITY__C"}
+    assert rekey(tables, Analysis({"tables": fresh}, [], lambda *a: None)) == []  # once
+
+
 def test_a_key_the_sql_takes_apart_keeps_its_shape():
     from fauxflake.init import build_spec
 
