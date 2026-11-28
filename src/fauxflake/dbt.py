@@ -29,13 +29,24 @@ def engine() -> int:
 
 
 def _for_engine(cmd: list[str]) -> list[str]:
-    """dbt-core's flags as the installed dbt spells them. dbt 2.0 calls the silent log level `off`, and keeps a
-    state of what it built to reuse a node whose inputs it thinks unchanged: generated data changes under it (the
-    clock moves, a scenario replaces a day), so every node is built again."""
+    """dbt-core's flags as the installed dbt spells them. dbt 2.0's levels below the default hide its errors too,
+    which fauxflake reads (the variable a parse is missing): a silent command is a quiet one there, and what it says
+    is not shown (see run_dbt). It also keeps a state of what it built, to reuse a node whose inputs it thinks
+    unchanged: generated data changes under it (the clock moves, a scenario replaces a day), so every node is
+    built again."""
     if engine() != 2:
         return cmd
-    out = ["off" if a == "none" and i and cmd[i - 1] == "--log-level" else a for i, a in enumerate(cmd)]
-    command = next((a for a in out if not a.startswith("-") and a not in ("off", "error", "warn", "info", "debug")), "")
+    out, skip = [], False
+    for i, a in enumerate(cmd):
+        if skip:
+            skip = False
+        elif a == "--log-level" and i + 1 < len(cmd) and cmd[i + 1] == "none":
+            skip = True
+            if "--quiet" not in cmd:
+                out.append("--quiet")
+        else:
+            out.append(a)
+    command = next((a for a in out if not a.startswith("-") and a not in ("error", "warn", "info", "debug")), "")
     if command in ("build", "run", "test", "seed", "snapshot") and "--state-mode" not in out:
         out += ["--state-mode", "noop"]
     return out

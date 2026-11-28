@@ -307,6 +307,13 @@ def duck_type(gen: dict) -> str:
     return "VARCHAR"
 
 
+def _said(result: dict) -> dict:
+    """A result as dbt-core words it: dbt 2.0 says only `Error` of a test that returned rows, and how many."""
+    if result.get("status") == "fail" and str(result.get("message") or "Error") == "Error" and isinstance(result.get("failures"), int):
+        return {**result, "message": f"Got {result['failures']} result(s), configured to fail if != 0"}
+    return result
+
+
 def _fq(relation_name: str) -> str:
     return ".".join(part.strip('"').upper() for part in relation_name.split("."))
 
@@ -3926,7 +3933,7 @@ class Fitter:
             if not results_path.exists():
                 self.log(f"  dbt build did not run: {project.last_error[:600] or 'no results were written'}")
                 return {"error": project.last_error or "dbt build wrote no results"}
-            results = json.loads(results_path.read_text())["results"]
+            results = [_said(r) for r in json.loads(results_path.read_text())["results"]]
             manifest = json.loads((project.target_path / "manifest.json").read_text())
             nodes = self.nodes = manifest["nodes"]
             self.macros = manifest.get("macros") or {}

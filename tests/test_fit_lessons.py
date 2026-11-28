@@ -1316,3 +1316,11 @@ def test_a_reference_to_hashes_cast_to_a_number_makes_its_key_numbers():
     assert f.hash_cast_to_a_number("m", "100038 (22018): Numeric value '44b400e563c40755629a35d838b2987d' is not recognized")
     assert retyped == [("OFFER_ID", "BIGINT")]  # (TRY_CAST fails no build; a cast to text is no number)
     assert not f.hash_cast_to_a_number("m", "Numeric value 'abc' is not recognized")
+
+
+def test_a_test_that_failed_on_dbt_2_says_how_many_rows_it_returned():
+    from fauxflake.fit import _said
+
+    assert _said({"status": "fail", "message": "Error", "failures": 18})["message"] == "Got 18 result(s), configured to fail if != 0"
+    assert _said({"status": "error", "message": "Error", "failures": None})["message"] == "Error"  # (an error is its own words)
+    assert _said({"status": "fail", "message": "Got 2 results, configured to fail if != 0", "failures": 2})["message"].startswith("Got 2 results")

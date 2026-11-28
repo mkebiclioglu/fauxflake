@@ -1760,3 +1760,22 @@ def test_variables_named_only_where_dbt_never_reads_get_no_placeholder(tmp_path,
             return True
 
     assert provide_env(Project()) == {"FX_TEST_MODEL_DB": "FX_TEST_MODEL_DB"}
+
+
+def test_a_silent_dbt_2_command_is_a_quiet_one_and_its_missing_variable_is_read(monkeypatch):
+    # dbt 2.0 hides its errors at every log level below the default: `init` read none, and stopped at the first
+    # variable a parse was missing
+    from fauxflake import dbt
+    from fauxflake.init import _MISSING_ENV
+
+    monkeypatch.setattr(dbt, "engine", lambda: 2)
+    assert dbt._for_engine(["--no-version-check", "--log-level", "none", "parse", "--target-path", "t"]) == [
+        "--no-version-check", "--quiet", "parse", "--target-path", "t"]
+    assert dbt._for_engine(["--quiet", "--log-level", "none", "build"]) == ["--quiet", "build", "--state-mode", "noop"]
+    said = "[error] [JinjaError (dbt1501)]: Failed to render SQL invalid operation: 'env_var': environment variable 'RAW_DB' not found"
+    found = _MISSING_ENV.search(said)
+    assert (found.group(1) or found.group(2)) == "RAW_DB"
+    found = _MISSING_ENV.search("Env var required but not provided: 'RAW_DB'")
+    assert (found.group(1) or found.group(2)) == "RAW_DB"
+    monkeypatch.setattr(dbt, "engine", lambda: 1)
+    assert dbt._for_engine(["--log-level", "none", "build"]) == ["--log-level", "none", "build"]

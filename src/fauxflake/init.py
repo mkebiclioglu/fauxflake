@@ -3578,7 +3578,7 @@ def builder_role(manifest: dict) -> str | None:
     return roles.most_common(1)[0][0] if roles else None
 
 
-_MISSING_ENV = re.compile(r"Env var required but not provided: '(\w+)'")
+_MISSING_ENV = re.compile(r"Env var required but not provided: '(\w+)'|environment variable '(\w+)' not found")  # (dbt-core's words; dbt 2.0's)
 
 
 def production_target(project_dir: str | Path) -> str | None:
@@ -3649,7 +3649,7 @@ def provide_env(project) -> dict[str, str]:
         missing = _MISSING_ENV.search(project.last_error)
         if not missing:
             raise RuntimeError(f"dbt could not parse the project:\n{project.last_error}")
-        provide(missing.group(1))
+        provide(missing.group(1) or missing.group(2))
     return provided
 
 
