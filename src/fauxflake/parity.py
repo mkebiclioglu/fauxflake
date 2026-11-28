@@ -703,7 +703,13 @@ def undetermined(conn, remote: DbtProject, rows: list[Parity]) -> None:  # noqa:
 def remote_session(renamed: dict | None = None):
     """dbt on Snowflake as the emulator runs: every model on the connection's warehouse (a model's
     `snowflake_warehouse` names one of its own account), and the clock in UTC (the emulator's zone). `renamed`:
-    sources in these databases are read from the ones their data was loaded into (SNOWFLAKE's own cannot be written)."""
+    sources in these databases are read from the ones their data was loaded into (SNOWFLAKE's own cannot be written).
+    On dbt 2.0, which runs in a process of its own, a relay does this on the way to Snowflake (see relay.py)."""
+    from .dbt import engine
+
+    if engine() == 2:
+        yield
+        return
     import snowflake.connector
     from dbt.adapters.snowflake.impl import SnowflakeAdapter
     from dbt.context.providers import RuntimeSourceResolver

@@ -250,7 +250,9 @@ def parity(spec_path, project_dir, scale, history, db_path, keep, connection, da
     db_path = _warehouse_dir(project_dir, db_path, keep)
     import snowflake.connector
 
-    from .dbt import DbtProject, emulator_output, snowflake_output
+    import contextlib
+
+    from .dbt import DbtProject, emulator_output, engine, snowflake_output
     from .emulator import serve
     from .generate import Warehouse
     from .parity import run
@@ -267,11 +269,20 @@ def parity(spec_path, project_dir, scale, history, db_path, keep, connection, da
         _emulator.FROZEN_NOW = conn.cursor().execute("select sysdate()").fetchone()[0]
         wh = Warehouse(emu, spec, scale, freeze_clock=False)
         local = DbtProject(project_dir, emulator_output(emu.port, database))
-        remote = DbtProject(project_dir, snowflake_output(connection, database), name="snowflake")
         renamed = {a.upper(): b.upper() for a, _, b in (r.partition("=") for r in renames) if b}
-        rows, found = run(conn, wh, local, remote, _start(spec, history), days, remote_schema=schema, log=click.echo,
-                          select=list(select) or None, exclude=list(exclude) or None, renamed=renamed, remote_vars=snowflake_vars,
-                          remote_env=dict(e.partition("=")[::2] for e in envs))
+        with contextlib.ExitStack() as stack:
+            if engine() == 2:
+                # (dbt 2.0 reaches the account through a relay that keeps the run as the emulator's: see relay.py)
+                from .relay import Relay, relay_output, upstream_of
+
+                upstream, warehouse = upstream_of(connection)
+                relay = stack.enter_context(Relay(upstream, warehouse, renamed))
+                remote = DbtProject(project_dir, relay_output(connection, database, relay.port), name="snowflake")
+            else:
+                remote = DbtProject(project_dir, snowflake_output(connection, database), name="snowflake")
+            rows, found = run(conn, wh, local, remote, _start(spec, history), days, remote_schema=schema, log=click.echo,
+                              select=list(select) or None, exclude=list(exclude) or None, renamed=renamed,
+                              remote_vars=snowflake_vars, remote_env=dict(e.partition("=")[::2] for e in envs))
     click.echo("")
     for d in found:
         click.echo(f"DIFF {d.kind:<20} {d.node}\n     {d.detail[:400]}")

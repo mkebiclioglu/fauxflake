@@ -1651,6 +1651,25 @@ def test_dbt_first_runs_its_commands_before_each_build(tmp_path, monkeypatch):
     assert project.invoke(["test"]) and ran == ["test"]
 
 
+def test_on_dbt_2_a_failing_test_blocks_nothing_and_the_tests_get_no_flag_only_a_build_takes(tmp_path, monkeypatch):
+    from fauxflake import dbt
+    from fauxflake.dbt import DbtProject
+
+    (tmp_path / "dbt_project.yml").write_text("name: p\nprofile: p\nversion: '1'\nconfig-version: 2\n")
+    ran = []
+
+    def run(args, echo=True):  # noqa: ANN001, ANN202
+        ran.append([a for a in args if a not in ("--no-version-check", "--quiet", "--log-level", "none", "off")][:4])
+        return dbt.Outcome(True)
+
+    monkeypatch.setattr(dbt, "run_dbt", run)
+    monkeypatch.setattr(dbt, "engine", lambda: 2)
+    monkeypatch.setenv("FAUXFLAKE_TESTS_DO_NOT_BLOCK", "1")
+    project = DbtProject(tmp_path, {"type": "snowflake", "host": "example"})
+    assert project.invoke(["build", "--full-refresh", "--select", "m+"])
+    assert ran == [["build", "--exclude-resource-type", "test", "unit_test"], ["test", "--select", "m+", "--project-dir"]]
+
+
 def test_a_bare_column_beside_a_join_with_a_cte_that_writes_its_columns_out_is_the_sources():
     from fauxflake.init import SourceUse, scan_model
 

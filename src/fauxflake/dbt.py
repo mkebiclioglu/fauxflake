@@ -264,7 +264,8 @@ class DbtProject:
         first = run_dbt([*cmd[:at + 1], "--exclude-resource-type", "test", "unit_test", *cmd[at + 1:]], echo=echo)
         path = self.target_path / "run_results.json"
         built = json.loads(path.read_text()) if path.exists() else {"results": []}
-        tested = run_dbt([*cmd[:at], "test", *cmd[at + 1:]], echo=echo)
+        # (what only building takes, `--full-refresh`, `test` refuses)
+        tested = run_dbt([*cmd[:at], "test", *[a for a in cmd[at + 1:] if a not in ("--full-refresh", "-f")]], echo=echo)
         if path.exists():
             merged = json.loads(path.read_text())
             merged["results"] = [*built.get("results", []), *merged.get("results", [])]

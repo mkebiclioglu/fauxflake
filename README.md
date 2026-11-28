@@ -254,7 +254,8 @@ depends on the order of rows that tie (`ROW_NUMBER()`, `LAG`, a `ROWS` frame, `A
 `WITHIN GROUP`) gives other rows on any engine, Snowflake included; it is reported as
 `undetermined`, with the window, rather than as a difference. `--select` narrows the run;
 `--report diff.json` keeps every difference. It costs credits: run it when you change engines
-or upgrade, not on every pull request.
+or upgrade, not on every pull request. On Snowflake every model runs on the connection's warehouse
+and in UTC, as on the emulator; on dbt 2.0 a local relay in front of the account sees to that.
 
 ### simulate: let time pass
 
