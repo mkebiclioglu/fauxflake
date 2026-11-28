@@ -1,7 +1,11 @@
 """Run dbt in-process against the emulator, with a generated profile.
 
 The dbt project is used untouched: fauxflake writes its own profiles.yml that
-points the project's profile at the local endpoint through `dbt-snowflake`.
+points the project's profile at the local endpoint. dbt 2.0 (the `dbt` package, an
+engine of its own that reaches Snowflake through its ADBC driver) and dbt-core 1.x
+with `dbt-snowflake` both run it. dbt-core runs in this process; dbt 2.0 in one of its
+own for each command, since it keeps the packages of the first project it reads for as
+long as the process lives.
 """
 
 from __future__ import annotations
@@ -12,6 +16,78 @@ import re
 from pathlib import Path
 
 import yaml
+
+
+def engine() -> int:
+    """The major version of the dbt that runs the project: 2 for dbt 2.0, 1 for dbt-core."""
+    try:
+        import dbt._core  # noqa: F401
+
+        return 2
+    except ImportError:
+        return 1
+
+
+def _for_engine(cmd: list[str]) -> list[str]:
+    """dbt-core's flags as the installed dbt spells them. dbt 2.0 calls the silent log level `off`, and keeps a
+    state of what it built to reuse a node whose inputs it thinks unchanged: generated data changes under it (the
+    clock moves, a scenario replaces a day), so every node is built again."""
+    if engine() != 2:
+        return cmd
+    out = ["off" if a == "none" and i and cmd[i - 1] == "--log-level" else a for i, a in enumerate(cmd)]
+    command = next((a for a in out if not a.startswith("-") and a not in ("off", "error", "warn", "info", "debug")), "")
+    if command in ("build", "run", "test", "seed", "snapshot") and "--state-mode" not in out:
+        out += ["--state-mode", "noop"]
+    return out
+
+
+class Outcome:
+    """What one dbt command came to, whichever dbt ran it: whether it succeeded, its error, and its result rows
+    (`unique_id`, `status`, `message`, `compiled_code`)."""
+
+    def __init__(self, success: bool, error: str = "", rows: list[dict] | None = None) -> None:
+        self.success, self.error, self.rows = success, error, rows or []
+
+
+def run_dbt(cmd: list[str], echo: bool = True) -> Outcome:
+    """Run one dbt command. dbt 2.0's output is shown as it comes unless `echo` is off; its errors are the lines
+    it marks `[error]`."""
+    cmd = _for_engine(cmd)
+    if engine() == 1:
+        from dbt.cli.main import dbtRunner
+
+        result = dbtRunner().invoke(cmd)
+        rows = []
+        for r in getattr(result.result, "results", None) or []:
+            node = getattr(r, "node", None)
+            if node is not None:
+                rows.append({"unique_id": node.unique_id, "status": str(r.status), "message": r.message,
+                             "compiled_code": getattr(node, "compiled_code", None)})
+        return Outcome(bool(result.success), str(result.exception) if result.exception else "", rows)
+    import subprocess
+    import sys
+    import time
+
+    started = time.time()
+    proc = subprocess.Popen([sys.executable, "-c", "from dbt.cli.main import cli; cli()", *cmd], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, errors="replace", env=os.environ.copy())
+    errors, said = [], []
+    for line in proc.stdout:
+        said.append(line)
+        if echo:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+        if line.lstrip().startswith("[error]") or line.startswith("error:"):
+            errors.append(line.strip())
+    proc.wait()
+    rows = []
+    at = cmd.index("--target-path") + 1 if "--target-path" in cmd else None
+    path = Path(cmd[at]) / "run_results.json" if at else None
+    if path is not None and path.exists() and path.stat().st_mtime >= started - 1:  # (written by this command)
+        rows = [{k: r.get(k) for k in ("unique_id", "status", "message", "compiled_code")}
+                for r in json.loads(path.read_text()).get("results", [])]
+    error = "\n".join(errors) or ("" if proc.returncode in (0, 2) else "".join(said[-20:]).strip())
+    return Outcome(proc.returncode in (0, 2) and not errors, error, rows)
 
 
 def emulator_output(port: int, database: str, threads: int = 4) -> dict:
@@ -91,20 +167,16 @@ class DbtProject:
             self.deps()  # so a fresh checkout works without a separate step
 
     def deps(self) -> bool:
-        from dbt.cli.main import dbtRunner
-
-        return bool(dbtRunner().invoke(["--quiet", "--no-version-check", "deps", "--project-dir", str(self.dir)]).success)
+        return run_dbt(["--quiet", "--no-version-check", "deps", "--project-dir", str(self.dir)], echo=False).success
 
     def _create_databases(self) -> None:
         """On Snowflake the databases a project writes to already exist. Create them here."""
-        from dbt.cli.main import dbtRunner
-
         from . import emulator
 
         self._databases_ready = True
         flags = ["--project-dir", str(self.dir), "--profiles-dir", str(self.profiles_dir),
                  "--target", self.target, "--target-path", str(self.target_path)]
-        if emulator.CURRENT is None or not dbtRunner().invoke(["--quiet", "--no-version-check", "parse", *flags]).success:
+        if emulator.CURRENT is None or not run_dbt(["--quiet", "--no-version-check", "parse", *flags], echo=False).success:
             return
         manifest = json.loads((self.target_path / "manifest.json").read_text())
         for node in [*manifest["nodes"].values(), *manifest["sources"].values()]:
@@ -135,8 +207,6 @@ class DbtProject:
         return len(owners)
 
     def invoke(self, args: list[str], schema: str = "CI", quiet: bool = False, silent: bool = False) -> bool:
-        from dbt.cli.main import dbtRunner
-
         os.environ["FAUXFLAKE_SCHEMA"] = schema
         if self._local and not self._databases_ready and args and args[0] in ("build", "run", "seed", "snapshot", "test"):
             self._create_databases()
@@ -162,6 +232,8 @@ class DbtProject:
         ]
         _tolerate_exposures()
         restore = None
+        if os.environ.get("FAUXFLAKE_TESTS_DO_NOT_BLOCK") and args and args[0] == "build" and engine() == 2:
+            return self._build_then_test(cmd)
         if os.environ.get("FAUXFLAKE_TESTS_DO_NOT_BLOCK") and args and args[0] == "build":
             # while a spec is being fitted: a failing test does not keep dbt from building what comes after it, so
             # one round shows every test that fails instead of the first of each chain
@@ -176,44 +248,63 @@ class DbtProject:
             BuildTask._mark_dependent_errors = mark
             restore = lambda: setattr(BuildTask, "_mark_dependent_errors", marked)  # noqa: E731
         try:
-            result = dbtRunner().invoke(cmd)
+            result = run_dbt(cmd, echo=not silent)
         finally:
             if restore:
                 restore()
         _close_connections()
-        self.last_error = str(result.exception) if result.exception else ""
-        return bool(result.success)
+        self.last_error = result.error
+        return result.success
+
+    def _build_then_test(self, cmd: list[str]) -> bool:
+        """`dbt build` where a failing test keeps nothing after it from building, on dbt 2.0 (dbt-core's build is
+        patched for it instead): everything but the tests, then the tests, one run_results.json for both."""
+        at = cmd.index("build")
+        echo = "none" not in cmd
+        first = run_dbt([*cmd[:at + 1], "--exclude-resource-type", "test", "unit_test", *cmd[at + 1:]], echo=echo)
+        path = self.target_path / "run_results.json"
+        built = json.loads(path.read_text()) if path.exists() else {"results": []}
+        tested = run_dbt([*cmd[:at], "test", *cmd[at + 1:]], echo=echo)
+        if path.exists():
+            merged = json.loads(path.read_text())
+            merged["results"] = [*built.get("results", []), *merged.get("results", [])]
+            path.write_text(json.dumps(merged))
+        self.last_error = "\n".join(r.error for r in (first, tested) if r.error)
+        return first.success and tested.success
 
     def compile(self) -> dict:
         """Compile every model that compiles and return the manifest with their SQL. A model whose
         Jinja needs relations that do not exist yet fails alone instead of stopping the rest."""
-        from dbt.cli.main import dbtRunner
-        from dbt.task.compile import CompileTask
-
         os.environ["FAUXFLAKE_SCHEMA"] = "CI"
         os.environ.setdefault("DBT_SEND_ANONYMOUS_USAGE_STATS", "false")
-        saved = CompileTask.raise_on_first_error, CompileTask._mark_dependent_errors
-        CompileTask.raise_on_first_error = lambda self: False
-        CompileTask._mark_dependent_errors = lambda self, *a, **k: None  # compiling needs no upstream
+        restore = None
+        if engine() == 1:
+            from dbt.task.compile import CompileTask
+
+            saved = CompileTask.raise_on_first_error, CompileTask._mark_dependent_errors
+            CompileTask.raise_on_first_error = lambda self: False
+            CompileTask._mark_dependent_errors = lambda self, *a, **k: None  # compiling needs no upstream
+            restore = lambda: setattr(CompileTask, "raise_on_first_error", saved[0]) or setattr(  # noqa: E731
+                CompileTask, "_mark_dependent_errors", saved[1])
         try:
-            result = dbtRunner().invoke([
+            result = run_dbt([
                 "--no-version-check", "--log-level", "none", "compile", "--select", "resource_type:model", "resource_type:snapshot",
                 "--project-dir", str(self.dir), "--profiles-dir", str(self.profiles_dir), "--target", self.target,
-                "--target-path", str(self.target_path)])
+                "--target-path", str(self.target_path)], echo=False)
         finally:
-            CompileTask.raise_on_first_error, CompileTask._mark_dependent_errors = saved
+            if restore:
+                restore()
             _close_connections()
-        self.last_error = str(result.exception) if result.exception else ""
+        self.last_error = result.error
         manifest = json.loads((self.target_path / "manifest.json").read_text())
-        for r in getattr(result.result, "results", None) or []:
-            code = getattr(r.node, "compiled_code", None)
-            node = manifest["nodes"].get(r.node.unique_id)
+        for r in result.rows:
+            code, node = r.get("compiled_code"), manifest["nodes"].get(r["unique_id"])
             if node is None:
                 continue
             if code:
                 node["compiled_code"] = code
-            if str(r.status) in ("error", "RunStatus.Error") or not code:
-                node["compile_error"] = str(r.message or "")
+            if str(r.get("status")) in ("error", "RunStatus.Error") or not code:
+                node["compile_error"] = str(r.get("message") or "")
                 node["compiled_code"] = None
         return manifest
 

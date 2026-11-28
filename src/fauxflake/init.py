@@ -3631,7 +3631,10 @@ def provide_env(project) -> dict[str, str]:
 
     # the variables the project names without a default, read off its files: dbt reports only one per run
     for path in project.dir.rglob("*"):
-        if path.suffix not in (".sql", ".yml", ".yaml") or any(part in ("target", "logs", ".fauxflake") for part in path.parts):
+        # (not what dbt never reads: a package's own integration tests, the profiles fauxflake writes in their place)
+        if path.suffix not in (".sql", ".yml", ".yaml") or path.name in ("profiles.yml", "profiles.yaml") or any(
+                part in ("target", "logs", ".fauxflake", "integration_tests", "dbt_internal_packages")
+                for part in path.relative_to(project.dir).parts):
             continue
         try:
             text = path.read_text(errors="ignore")
@@ -3907,4 +3910,4 @@ def check(manifest: dict, spec, database: str) -> list[str]:
         for col in table["columns"]:
             if col not in have.columns:
                 problems.append(f"{name}.{col}: used by the project, missing from the spec")
-    return problems
+    return sorted(problems)  # (in the same order whichever dbt wrote the manifest)

@@ -65,7 +65,7 @@ def test_semi_structured_and_text_date_columns_are_inferred():
     assert use.literals == {"STATE": {"open"}}
 
 
-def test_generated_objects_and_text_dates_are_usable(emu):
+def test_generated_objects_and_text_dates_are_usable(emu, tmp_path):
     import snowflake.connector
     import yaml
     from datetime import datetime
@@ -80,12 +80,9 @@ def test_generated_objects_and_text_dates_are_usable(emu):
             "LABELS": {"gen": "array"},
             "CLOSED_ON": {"gen": "time_offset", "format": "%Y/%m/%d", "p": [0, 1], "seconds": [0, 86400]},
             "CREATED_AT": {"gen": "event_time"}}}}})
-    path = EXAMPLE.parent / "tests" / ".tmp_spec.yml"
+    path = tmp_path / "fauxflake.yml"
     path.write_text(spec_text)
-    try:
-        Warehouse(emu, Spec.load(path), 1.0).advance_to(datetime(2025, 1, 5))
-    finally:
-        path.unlink()
+    Warehouse(emu, Spec.load(path), 1.0).advance_to(datetime(2025, 1, 5))
     conn = snowflake.connector.connect(**emu.connect_kwargs(database="RAW", schema="GH"))
     row = conn.cursor().execute("""
         select count(*), count(distinct user:login::string), min(user:id::int) >= 1, max(user:org.name::string),
@@ -1636,19 +1633,17 @@ def test_a_placeholder_number_lined_up_with_a_reference_in_a_union_holds_the_key
 def test_dbt_first_runs_its_commands_before_each_build(tmp_path, monkeypatch):
     """`dbt: {first: [seed]}`: a project whose `dbt seed` makes its own sources (a seed's post-hook) is seeded before
     each build, on either engine."""
-    import dbt.cli.main
-
+    from fauxflake import dbt
     from fauxflake.dbt import DbtProject
 
     (tmp_path / "dbt_project.yml").write_text("name: p\nprofile: p\nversion: '1'\nconfig-version: 2\n")
     ran = []
 
-    class Runner:
-        def invoke(self, args):  # noqa: ANN001, ANN201
-            ran.append(next(a for a in args if not a.startswith("-") and a not in ("none",)))
-            return type("R", (), {"success": True, "exception": None})()
+    def run(args, echo=True):  # noqa: ANN001, ANN202
+        ran.append(next(a for a in args if not a.startswith("-") and a not in ("none",)))
+        return dbt.Outcome(True)
 
-    monkeypatch.setattr(dbt.cli.main, "dbtRunner", Runner)
+    monkeypatch.setattr(dbt, "run_dbt", run)
     monkeypatch.setenv("FAUXFLAKE_FIRST", "seed")
     project = DbtProject(tmp_path, {"type": "snowflake", "host": "example"})
     assert project.invoke(["build"]) and ran == ["seed", "build"]
@@ -1723,3 +1718,26 @@ def test_the_fit_stops_compiling_again_once_nothing_fails_but_the_models_left_to
     emu = SimpleNamespace(_fs=SimpleNamespace(results_cache={}))
     init._fit(project, tmp_path / "fauxflake.yml", "ANALYTICS", emu, {"nodes": nodes}, SimpleNamespace(bounds={}), print)
     assert len(runs) == 2  # the first run, then one after compiling again to retry the model that failed
+
+
+def test_variables_named_only_where_dbt_never_reads_get_no_placeholder(tmp_path, monkeypatch):
+    # jaffle-shop's audit_helper package names 38 variables in its own integration tests' profiles
+    from fauxflake.init import provide_env
+
+    for var in ("FX_TEST_MODEL_DB", "FX_TEST_PACKAGE_HOST", "FX_TEST_PROFILE_USER"):
+        monkeypatch.delenv(var, raising=False)
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / "m.sql").write_text("select * from {{ env_var('FX_TEST_MODEL_DB') }}.s.t")
+    tests = tmp_path / "dbt_packages" / "audit_helper" / "integration_tests"
+    tests.mkdir(parents=True)
+    (tests / "profiles.yml").write_text("p: {outputs: {t: {host: \"{{ env_var('FX_TEST_PACKAGE_HOST') }}\"}}}")
+    (tmp_path / "profiles.yml").write_text("p: {outputs: {t: {user: \"{{ env_var('FX_TEST_PROFILE_USER') }}\"}}}")
+
+    class Project:
+        dir, last_error = tmp_path, ""
+
+        @staticmethod
+        def invoke(args, **kwargs):
+            return True
+
+    assert provide_env(Project()) == {"FX_TEST_MODEL_DB": "FX_TEST_MODEL_DB"}

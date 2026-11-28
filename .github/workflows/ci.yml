@@ -7,25 +7,62 @@ permissions:
   contents: read
 jobs:
   test:
+    # dbt 2.0, which fauxflake installs
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       - run: uv sync --locked
       - run: uv run pytest -q
-      # The example project, exactly as a dbt repo would run it. No secrets anywhere.
+      # The small example, exactly as a dbt repo would run it. No secrets anywhere.
       - name: dbt build on synthetic data
-        working-directory: example
+        working-directory: examples/minimal
         run: uv run fauxflake build
       - name: two simulated weeks, then compare to a full refresh
-        working-directory: example
+        working-directory: examples/minimal
         run: uv run fauxflake simulate --days 14
       - name: the spec covers the project
-        working-directory: example
+        working-directory: examples/minimal
         run: uv run fauxflake check
       - name: the action, as another repository would use it
         uses: ./
         with:
           command: build
-          project-dir: example
+          project-dir: examples/minimal
+
+  dbt-core:
+    # dbt-core 1.x with dbt-snowflake, in place of dbt 2.0 (the two cannot share an environment)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - run: uv sync --locked
+      - run: uv pip uninstall dbt && uv pip install "dbt-core>=1.10,<2" "dbt-snowflake>=1.10,<2"
+      - run: uv run --no-sync pytest -q
+      - name: dbt build on synthetic data
+        working-directory: examples/minimal
+        run: uv run --no-sync fauxflake build
+
+  jaffle-shop:
+    # examples/jaffle-shop: dbt Labs' project with the pull request workflow it recommends
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - run: uv sync --locked
+      - run: sh examples/jaffle-shop/fetch.sh
+      - name: the spec covers the project
+        working-directory: examples/jaffle-shop/jaffle-shop
+        run: uv run --project "$GITHUB_WORKSPACE" fauxflake check
+      - name: dbt build on synthetic data
+        working-directory: examples/jaffle-shop/jaffle-shop
+        run: uv run --project "$GITHUB_WORKSPACE" fauxflake build
+      - name: two simulated weeks, then compare to a full refresh
+        working-directory: examples/jaffle-shop/jaffle-shop
+        run: uv run --project "$GITHUB_WORKSPACE" fauxflake simulate --days 14
+      - name: bad days
+        working-directory: examples/jaffle-shop/jaffle-shop
+        run: uv run --project "$GITHUB_WORKSPACE" fauxflake scenarios

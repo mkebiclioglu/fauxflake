@@ -7,7 +7,7 @@ from fauxflake.emulator import serve
 from fauxflake.generate import Warehouse
 from fauxflake.spec import Spec
 
-EXAMPLE = Path(__file__).parent.parent / "example"
+EXAMPLE = Path(__file__).parent.parent / "examples" / "minimal"
 
 
 @pytest.fixture(scope="session")

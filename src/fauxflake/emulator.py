@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import contextvars
 import gzip
 import json
 import logging
@@ -636,7 +637,21 @@ def _note_semi_types(cursor, tree: exp.Create) -> None:  # noqa: ANN001
         cursor._fauxflake_semi = (where, {})
 
 
-_RESULT = type("Result", (), {"kinds": {}})()  # what the statement last answered says of its columns (shared across the server's threads): {NAME: 'ARRAY' | 'OBJECT'}
+class _Answered:
+    """What the statement a request answers says of its columns: {NAME: 'ARRAY' | 'OBJECT'}. One for each request
+    the server handles: another session's statement, running meanwhile, has its own (and its own connection, which a
+    lookup made here for the wrong statement would run on while it is busy)."""
+
+    def __init__(self) -> None:
+        self.kinds: dict = {}
+
+
+_RESULT = _Answered()  # (outside a request: a cursor of this process)
+_ANSWERED: contextvars.ContextVar[_Answered] = contextvars.ContextVar("fauxflake_answered")
+
+
+def _answered() -> _Answered:
+    return _ANSWERED.get(_RESULT)
 
 
 def _note_result_types(cursor, tree: exp.Expression) -> None:  # noqa: ANN001
@@ -650,9 +665,9 @@ def _note_result_types(cursor, tree: exp.Expression) -> None:  # noqa: ANN001
         return dict(duck.execute(f"select col, kind from {_SEMI_TABLE} where c = ? and s = ? and t = ?", place).fetchall())
 
     try:
-        _RESULT.kinds = semantics.semi_kinds(exp.Create(this=exp.to_table("_fx_result"), kind="TABLE", expression=tree.copy()), known)
+        _answered().kinds = semantics.semi_kinds(exp.Create(this=exp.to_table("_fx_result"), kind="TABLE", expression=tree.copy()), known)
     except Exception:  # noqa: BLE001 - a description, never a reason to fail the statement
-        _RESULT.kinds = {}
+        _answered().kinds = {}
 
 
 def _record_semi_types(cursor) -> None:  # noqa: ANN001
@@ -814,7 +829,8 @@ def run_guarded(cursor, work, limit: float | None = None) -> None:  # noqa: ANN0
         except BaseException as e:  # noqa: BLE001 - re-raised in the calling thread
             outcome["error"] = e
 
-    worker = threading.Thread(target=target, name="fauxflake-statement", daemon=True)
+    context = contextvars.copy_context()  # (what the request the statement answers knows of it: see _Answered)
+    worker = threading.Thread(target=lambda: context.run(target), name="fauxflake-statement", daemon=True)
     worker.start()
     # (a statement that multiplies rows can also fill the disk well inside its time: it is stopped while there is
     # still room to work in, whatever it is writing)
@@ -1311,7 +1327,7 @@ def _patch_fakesnow() -> None:
             info = describe(described)
             for i in local_at:
                 info[i]["type"] = "timestamp_ltz"
-            kinds = getattr(_RESULT, "kinds", None)
+            kinds = getattr(_answered(), "kinds", None)
             kinds = {} if kinds is None else kinds  # (an empty Lazily still answers when asked)
             for row, column in zip(described, info):
                 if str(row[1]).upper() == "JSON":
@@ -1408,6 +1424,7 @@ def _patch_fakesnow() -> None:
             return response
 
     async def query_request(request):  # noqa: ANN001, ANN202
+        _ANSWERED.set(_Answered())  # (this request's: its statement runs in worker threads that carry the same context)
         request_id = request.query_params.get("requestId")
         key = (request.headers.get("Authorization", ""), request_id or "")
         if not request_id:
@@ -1761,10 +1778,10 @@ def _patch_fakesnow() -> None:
                 transformed = kept[1].copy()
             else:
                 for adjust in (semantics.coerce_union_literals, semantics.resolve_equalities, semantics.mixed_kinds, semantics.union_text_kinds,
-                               semantics.days_added_to_aggregates, semantics.rounded_divisions, semantics.shared_aliases,
-                               semantics.variants_by_value, semantics.kept_floats):
+                               semantics.days_added_to_aggregates, semantics.rounded_divisions, semantics.rounded_floats,
+                               semantics.shared_aliases, semantics.variants_by_value, semantics.kept_floats):
                     if adjust in (semantics.mixed_kinds, semantics.union_text_kinds, semantics.days_added_to_aggregates,
-                                  semantics.rounded_divisions, semantics.variants_by_value) and (
+                                  semantics.rounded_divisions, semantics.rounded_floats, semantics.variants_by_value) and (
                             getattr(self._conn, "_fauxflake_txn", False) or not isinstance(
                             transformed, (exp.Select, exp.Create, exp.Insert, exp.Union))):
                         continue  # (a probe that fails inside a transaction would abort it; MERGE and the like are left alone)

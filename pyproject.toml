@@ -1,14 +1,15 @@
 [project]
 name = "fauxflake"
 version = "0.5.0"
-description = "Run dbt-snowflake CI on synthetic, statistically shaped data, locally on DuckDB."
+description = "Run dbt-on-Snowflake CI on synthetic, statistically shaped data, locally on DuckDB."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
     "click>=8.1",
-    "dbt-core>=1.10",
-    "dbt-snowflake>=1.10",
+    # dbt 2.0, which reaches the emulator through its Snowflake driver. dbt-core 1.x with dbt-snowflake runs a
+    # project too, installed in its place (the two cannot share an environment)
+    "dbt>=2.0.13,<3",
     "duckdb>=2.0.0",
     # runs JavaScript functions and procedures
     "dukpy>=0.5",

@@ -58,8 +58,8 @@ def test_check_finds_columns_the_spec_does_not_generate(emu, spec):
     del broken.tables["RAW.SHOP.ORDERS"].columns["CHANNEL"]
     del broken.tables["RAW.SHOP.EVENTS"]
     assert check(manifest, broken, "ANALYTICS") == [
-        "RAW.SHOP.ORDERS.CHANNEL: used by the project, missing from the spec",
-        "RAW.SHOP.EVENTS: used by the project, missing from the spec"]
+        "RAW.SHOP.EVENTS: used by the project, missing from the spec",
+        "RAW.SHOP.ORDERS.CHANNEL: used by the project, missing from the spec"]
 
 
 def test_udfs_from_the_spec_are_callable(emu, spec):

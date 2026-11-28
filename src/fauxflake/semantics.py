@@ -551,8 +551,14 @@ MACROS = zoned.MACROS + [
     f"""create or replace macro {_NS}_sf_div_text(a, b) as case
           when typeof(a) in ('DOUBLE', 'FLOAT', 'VARCHAR') or typeof(b) in ('DOUBLE', 'FLOAT', 'VARCHAR') then {_NS}_sf_text(a::double / b::double)
           else {_NS}_sf_fixed({_NS}_sf_div(a, b), greatest({_SCALE}, least({_SCALE} + 6, 12))) end""",
+    # ROUND of a FLOAT as Snowflake does it: scaled by 10^n, rounded half away from zero, and scaled back, all in
+    # floating point (2.675 is 267.5 scaled: 2.68; 4.725 is 472.49999999999994: 4.72). DuckDB rounds the exact
+    # binary value since 2.0.1 (2.675 is 2.67499999...: 2.67)
+    f"""create or replace macro {_NS}_sf_round_float(x, n) as case
+          when n >= 0 then sign(x::double) * floor(abs(x::double) * power(10, n) + 0.5) / power(10, n)
+          else sign(x::double) * floor(abs(x::double) / power(10, -n) + 0.5) * power(10, -n) end""",
     f"""create or replace macro {_NS}_sf_round_div_text(a, b, n) as case
-          when typeof(a) in ('DOUBLE', 'FLOAT', 'VARCHAR') or typeof(b) in ('DOUBLE', 'FLOAT', 'VARCHAR') then {_NS}_sf_text(round(a::double / b::double, n))
+          when typeof(a) in ('DOUBLE', 'FLOAT', 'VARCHAR') or typeof(b) in ('DOUBLE', 'FLOAT', 'VARCHAR') then {_NS}_sf_text({_NS}_sf_round_float(a::double / b::double, n))
           else {_NS}_sf_fixed(round({_NS}_sf_div(a, b), n), least(n, greatest({_SCALE}, least({_SCALE} + 6, 12)))) end""",
     f"""create or replace macro {_NS}_sf_width_bucket(x, lo, hi, n) as case
           when x < lo then 0 when x >= hi then n + 1 else floor((x - lo) * n / (hi - lo))::bigint + 1 end""",
@@ -4688,6 +4694,43 @@ def rounded_divisions(transformed: exp.Expression, conn) -> exp.Expression:  # n
             m = re.match(r"DECIMAL\(\d+,\s*(\d+)\)", left)
             given = int(m.group(1)) if m else 0
             call.replace(exp.cast(call.copy(), f"DECIMAL(38, {max(given, min(given + 6, 12))})"))
+    return transformed
+
+
+def rounded_floats(transformed: exp.Expression, conn) -> exp.Expression:  # noqa: ANN001
+    """ROUND of a FLOAT, as Snowflake rounds it (`_sf_round_float`); of a NUMBER, DuckDB's exact ROUND is Snowflake's.
+    Which of the two a value is is asked of DuckDB, a SELECT at a time, unless the SQL says (a cast, a literal)."""
+    floats = ("DOUBLE", "FLOAT", "REAL")
+    by_select: dict[int, tuple[exp.Select | None, list[exp.Round]]] = {}
+    for call in transformed.find_all(exp.Round):
+        if call.args.get("truncate") is not None or call.find_ancestor(exp.Lambda) is not None:
+            continue
+        of = call.this.unnest()
+        if isinstance(of, exp.Cast) and of.to.this in (exp.DataType.Type.DOUBLE, exp.DataType.Type.FLOAT):
+            call.replace(_fn("_sf_round_float", call.this.copy(), (call.args.get("decimals") or exp.Literal.number(0)).copy()))
+            continue
+        if not of.find(exp.Column) and not of.find(exp.Anonymous):
+            continue  # (a number written out is a NUMBER)
+        select = call.find_ancestor(exp.Select)
+        if select is None or select.args.get("from_") is None:
+            continue
+        by_select.setdefault(id(select), (select, []))[1].append(call)
+    for select, calls in by_select.values():
+        probe = exp.Select(expressions=[exp.alias_(c.this.copy(), f"_k{i}") for i, c in enumerate(calls)])
+        probe.set("from_", select.args["from_"].copy())
+        if select.args.get("joins"):
+            probe.set("joins", [j.copy() for j in select.args["joins"]])
+        kinds = None
+        for grouped in ([select.args["group"]] if select.args.get("group") else []) + [None]:
+            probe.set("group", grouped.copy() if grouped is not None else None)
+            try:
+                kinds = [str(row[1]).upper() for row in conn.execute("describe " + _cte_prefix(select) + probe.sql(dialect="duckdb")).fetchall()]
+                break
+            except Exception:  # noqa: BLE001, S112 - an operand that reads an alias of its SELECT: left as it is
+                continue
+        for call, kind in zip(calls, kinds or []):
+            if kind in floats:
+                call.replace(_fn("_sf_round_float", call.this.copy(), (call.args.get("decimals") or exp.Literal.number(0)).copy()))
     return transformed
 
 

@@ -13,8 +13,9 @@
 
 </div>
 
-The project runs unchanged. dbt talks to a Snowflake endpoint on `127.0.0.1` through the real `dbt-snowflake` adapter, and
-DuckDB does the work underneath, giving Snowflake's answers. The source tables are generated from a small spec that
+The project runs unchanged. dbt talks to a Snowflake endpoint on `127.0.0.1` the way it talks to an account, through
+dbt 2.0's own Snowflake driver (or dbt-core 1.x's `dbt-snowflake` adapter), and DuckDB does the work underneath, giving
+Snowflake's answers. The source tables are generated from a small spec that
 `fauxflake init` writes by reading your SQL. CI needs no credentials, no production rows leave the warehouse, and
 nothing costs credits.
 
@@ -32,6 +33,9 @@ uv tool install git+https://github.com/mkebiclioglu/fauxflake    # or: pipx inst
 cd your-dbt-project
 fauxflake init
 ```
+
+fauxflake installs dbt 2.0. A project that still needs dbt-core 1.x runs on it instead: install `dbt-core` and
+`dbt-snowflake` in fauxflake's environment in place of `dbt` (the two cannot share one), and fauxflake uses what is there.
 
 `init` needs no Snowflake access. It prints what it read and learned, then writes `fauxflake.yml`:
 
@@ -64,7 +68,7 @@ fauxflake diff --base origin/main
 
 ```mermaid
 flowchart LR
-    project["your dbt project<br/>(unchanged)"] --> adapter["dbt-snowflake"]
+    project["your dbt project<br/>(unchanged)"] --> adapter["dbt 2.0<br/>(or dbt-core + dbt-snowflake)"]
     adapter -- "Snowflake's wire protocol" --> endpoint["fauxflake<br/>127.0.0.1"]
     endpoint --> translate["Snowflake SQL, objects,<br/>scripting → DuckDB<br/>with Snowflake's answers"]
     translate --> duck[("DuckDB")]
@@ -85,7 +89,8 @@ flowchart LR
 
 `init` was pointed at public dbt projects written for Snowflake alone: hooks that create functions and procedures,
 models that inspect the warehouse while compiling, sources never declared column by column. No configuration and no
-access to their data:
+access to their data. These were measured on dbt-core 1.12 with dbt-snowflake; [jaffle-shop](examples/jaffle-shop),
+which needs dbt 2.0, builds in full on it (13 models, 27 of 27 data tests and 3 unit tests):
 
 | project | models | sources `init` generated | models, seeds and snapshots that build | tests that pass |
 | --- | ---: | --- | --- | --- |
@@ -361,10 +366,11 @@ on an existing spec whenever the project changes.
   with: {command: simulate, args: --days 14}
 ```
 
-[`docs/workflows/dbt-ci.yml`](docs/workflows/dbt-ci.yml) is a complete pull request workflow: spec check, build,
-simulation, scenarios and the data diff as a comment.
-[`docs/workflows/refresh-profile.yml`](docs/workflows/refresh-profile.yml) re-measures production weekly and opens a
-pull request with what moved.
+[`examples/jaffle-shop`](examples/jaffle-shop) is dbt Labs' jaffle-shop set up this way, with a complete pull
+request workflow ([`dbt-ci.yml`](examples/jaffle-shop/.github/workflows/dbt-ci.yml): spec check, build, simulation,
+scenarios and the data diff as a comment) and an optional weekly one
+([`refresh-profile.yml`](examples/jaffle-shop/.github/workflows/refresh-profile.yml)) that re-measures production
+and opens a pull request with what moved. fauxflake's own CI runs it on every push.
 
 ## What Snowflake it speaks
 
@@ -461,7 +467,8 @@ load from S3 with `COPY INTO`) pass in full here.
 
 ## The spec
 
-[`example/fauxflake.yml`](example/fauxflake.yml) is a complete one. What `init` writes is a
+[`examples/minimal/fauxflake.yml`](examples/minimal/fauxflake.yml) is a complete one, written for a small made-up
+project whose incremental model drifts on late data. What `init` writes is a
 starting point that builds; `fauxflake profile` replaces its placeholder volumes and
 distributions with measurements from production, reading aggregates only.
 

@@ -9,3 +9,4 @@ dbt_packages/
 *.duckdb
 .user.yml
 .tmp/
+dbt_internal_packages/

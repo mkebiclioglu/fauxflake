@@ -5,7 +5,7 @@ from click.testing import CliRunner
 
 from fauxflake.cli import main
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "example"
+EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "minimal"
 
 
 def test_query_reads_a_kept_warehouse(tmp_path):
@@ -712,3 +712,59 @@ def test_the_name_column_of_an_unpivot_is_read_also_where_another_table_has_it_i
     cur.execute('create or replace table replan as select \'Sales\' as department, \'3\' as "2020-04-30", \'4\' as "2020-05-31"')
     cur.execute('select month::date as d, headcount from replan unpivot (headcount for month in ("2020-04-30", "2020-05-31")) order by 1')
     assert [(str(d), h) for d, h in cur.fetchall()] == [("2020-04-30", "3"), ("2020-05-31", "4")]
+
+
+def test_a_float_column_is_rounded_as_snowflake_rounds_it_and_a_number_stays_exact():
+    # DuckDB 2.0.1 rounds a double's exact binary value: 2.675 (2.67499999...) to 2.67, where Snowflake has 2.68
+    from decimal import Decimal
+
+    from fauxflake.emulator import serve
+
+    with serve() as emu:
+        conn = emu._fs.connect(database="D", schema="S")
+        cur = conn.cursor()
+        cur.execute("create database if not exists D")
+        cur.execute("create schema if not exists D.S")
+        cur.execute("create or replace table D.S.T (x float, n number(10, 3))")
+        cur.execute("insert into D.S.T values (2.675, 2.675), (4.725, 4.725), (0.125, 0.125), (-4.725, -4.725), (1234.5, 1234.5)")
+        rows = cur.execute("select round(x, 2), round(x, -1), round(n, 2), round(x) from D.S.T order by n").fetchall()
+    assert [r[0] for r in rows] == [-4.72, 0.13, 2.68, 4.72, 1234.5]
+    assert [r[1] for r in rows] == [0.0, 0.0, 0.0, 0.0, 1230.0]
+    assert [r[2] for r in rows] == [Decimal("-4.73"), Decimal("0.13"), Decimal("2.68"), Decimal("4.73"), Decimal("1234.50")]
+    assert [r[3] for r in rows] == [-5.0, 0.0, 3.0, 5.0, 1235.0]
+
+
+def test_two_sessions_answering_at_once_each_describe_their_own_columns():
+    # what a statement's columns are (an ARRAY, an OBJECT) was one record for the whole server: a session's reply
+    # was described from another session's statement, and the lookup ran on that session's busy connection
+    import threading
+
+    import snowflake.connector
+
+    from fauxflake.emulator import serve
+
+    with serve() as emu:
+        setup = snowflake.connector.connect(**emu.connect_kwargs(database="D", schema="S"))
+        setup.cursor().execute("create database if not exists D")
+        setup.cursor().execute("create schema if not exists D.S")
+        setup.cursor().execute("create or replace table D.S.T (a array, o object)")
+        setup.cursor().execute("insert into D.S.T select array_construct(1, 2), object_construct('k', 1)")
+        wrong, errors = [], []
+
+        def ask(column: str, kind: int) -> None:
+            conn = snowflake.connector.connect(**emu.connect_kwargs(database="D", schema="S"))
+            try:
+                for _ in range(40):
+                    cur = conn.cursor()
+                    cur.execute(f"select {column} as v from D.S.T")
+                    if cur.description[0].type_code != kind:
+                        wrong.append((column, cur.description[0].type_code))
+            except Exception as e:  # noqa: BLE001
+                errors.append(e)
+
+        threads = [threading.Thread(target=ask, args=(column, kind)) for column, kind in (("a", 10), ("o", 9)) * 2]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    assert not errors and not wrong

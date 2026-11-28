@@ -1,0 +1,107 @@
+# Written by `fauxflake init` from the dbt project. Keys, relationships and categories come
+# from your tests; columns and types from how models use each source. Volumes, lateness and
+# distributions are placeholders: run `fauxflake profile` to measure them, or edit by hand.
+seed: 42
+start: '2025-01-01'
+dbt: {database: ANALYTICS, target: prod}
+tables:
+  ANALYTICS.RAW.RAW_CUSTOMERS:
+    volume:
+      rows_per_day: 100000
+      weekly: [1, 1, 1, 1, 1, 1, 1]
+    lateness:
+      p: [0, 0.5, 0.99, 1]
+      seconds: [1, 30, 3600, 86400]
+    columns:
+      ID: {gen: sequence}
+      NAME: {gen: template, template: 'name_{hex}'}
+  ANALYTICS.RAW.RAW_ITEMS:
+    volume:
+      rows_per_day: 100000
+      weekly: [1, 1, 1, 1, 1, 1, 1]
+    lateness:
+      p: [0, 0.5, 0.99, 1]
+      seconds: [1, 30, 3600, 86400]
+    columns:
+      ID: {gen: sequence}
+      ORDER_ID: {gen: fk, ref: ANALYTICS.RAW.RAW_ORDERS, skew: 1.5}
+      SKU: {gen: fk, ref: ANALYTICS.RAW.RAW_PRODUCTS, skew: 1.5}
+  ANALYTICS.RAW.RAW_ORDERS:
+    volume:
+      rows_per_day: 100000
+      weekly: [1, 1, 1, 1, 1, 1, 1]
+    lateness:
+      p: [0, 0.5, 0.99, 1]
+      seconds: [1, 30, 3600, 86400]
+    columns:
+      ID: {gen: sequence}
+      STORE_ID:
+        gen: dist
+        type: BIGINT
+        p: [0, 1]
+        v: [1, 1000]
+      CUSTOMER: {gen: fk, ref: ANALYTICS.RAW.RAW_CUSTOMERS, skew: 1.5}
+      SUBTOTAL: {gen: total, of: ANALYTICS.RAW.RAW_PRODUCTS.PRICE, rows: ANALYTICS.RAW.RAW_ITEMS, by: ORDER_ID,
+        via: SKU, type: BIGINT}
+      TAX_PAID:
+        gen: dist
+        type: BIGINT
+        p: [0, 1]
+        v: [1, 1000]
+      ORDER_TOTAL:
+        gen: sum
+        of: [SUBTOTAL, TAX_PAID]
+        type: BIGINT
+      ORDERED_AT: {gen: loaded_at}
+  ANALYTICS.RAW.RAW_PRODUCTS:
+    volume:
+      rows_per_day: 100000
+      weekly: [1, 1, 1, 1, 1, 1, 1]
+    lateness:
+      p: [0, 0.5, 0.99, 1]
+      seconds: [1, 30, 3600, 86400]
+    columns:
+      SKU: {gen: hash_id}
+      NAME: {gen: template, template: 'name_{hex}'}
+      TYPE:
+        gen: categorical
+        values: {beverage: 0.4, jaffle: 0.4, other_type: 0.2}
+      DESCRIPTION: {gen: template, template: 'description_{hex}'}
+      PRICE:
+        gen: dist
+        type: BIGINT
+        p: [0, 1]
+        v: [1, 1000]
+  ANALYTICS.RAW.RAW_STORES:
+    volume:
+      rows_per_day: 100000
+      weekly: [1, 1, 1, 1, 1, 1, 1]
+    lateness:
+      p: [0, 0.5, 0.99, 1]
+      seconds: [1, 30, 3600, 86400]
+    columns:
+      ID: {gen: sequence}
+      NAME: {gen: template, template: 'name_{hex}'}
+      TAX_RATE:
+        gen: dist
+        type: DECIMAL(18,2)
+        p: [0, 0.5, 0.9, 0.99, 1]
+        v: [0, 20, 100, 500, 5000]
+      OPENED_AT: {gen: loaded_at}
+  ANALYTICS.RAW.RAW_SUPPLIES:
+    volume:
+      rows_per_day: 100000
+      weekly: [1, 1, 1, 1, 1, 1, 1]
+    lateness:
+      p: [0, 0.5, 0.99, 1]
+      seconds: [1, 30, 3600, 86400]
+    columns:
+      ID: {gen: hash_id}
+      SKU: {gen: fk, ref: ANALYTICS.RAW.RAW_PRODUCTS, skew: 1.5}
+      NAME: {gen: template, template: 'name_{hex}'}
+      COST:
+        gen: dist
+        type: BIGINT
+        p: [0, 1]
+        v: [1, 1000]
+      PERISHABLE: {gen: template, template: 'perishable_{hex}'}
