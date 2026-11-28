@@ -493,6 +493,50 @@ def test_a_refit_gives_back_its_key_to_a_table_whose_own_id_had_become_a_referen
     assert rekey(tables, Analysis({"tables": fresh}, [], lambda *a: None)) == []  # once
 
 
+def test_what_expression_tests_say_adds_up_is_generated_to_add_up():
+    # jaffle-shop: an order's total is its subtotal and tax, and its subtotal the prices of its items
+    from fauxflake.init import build_spec
+
+    def source(name, cols):
+        return {"database": "RAW", "schema": "ECOM", "name": name, "identifier": name, "columns": {c: {"data_type": "NUMBER"} for c in cols}}
+
+    def model(name, sql):
+        return {"resource_type": "model", "name": name, "depends_on": {"nodes": []}, "relation_name": f"A.CI.{name}", "compiled_code": sql}
+
+    def adds_up(uid, expression):
+        return {"resource_type": "test", "attached_node": uid, "depends_on": {"nodes": [uid]},
+                "test_metadata": {"name": "expression_is_true", "kwargs": {"arguments": {"expression": expression}}}}
+
+    dollars = lambda c: f"({c} / 100)::numeric(16, 2)"  # noqa: E731
+    manifest = {
+        "sources": {"source.p.ecom.orders": source("orders", ["id", "subtotal", "tax_paid", "order_total"]),
+                    "source.p.ecom.items": source("items", ["id", "order_id", "sku"]),
+                    "source.p.ecom.products": source("products", ["sku", "price"])},
+        "nodes": {
+            "model.p.stg_orders": model("stg_orders", f"""select id as order_id, {dollars('subtotal')} as subtotal,
+                {dollars('tax_paid')} as tax_paid, {dollars('order_total')} as order_total from raw.ecom.orders"""),
+            "model.p.stg_products": model("stg_products", f"select sku as product_id, {dollars('price')} as product_price from raw.ecom.products"),
+            "model.p.order_items": model("order_items", """select i.id as order_item_id, i.order_id, p.product_price
+                from raw.ecom.items i left join a.ci.stg_products p on i.sku = p.product_id
+                left join a.ci.stg_orders o on i.order_id = o.order_id"""),
+            "model.p.orders": model("orders", """with orders as (select * from a.ci.stg_orders),
+                order_items as (select * from a.ci.order_items),
+                summary as (select order_id, sum(product_price) as order_items_subtotal from order_items group by 1),
+                joined as (select orders.*, summary.order_items_subtotal from orders left join summary on orders.order_id = summary.order_id)
+                select * from joined"""),
+            "test.p.a": adds_up("model.p.stg_orders", "order_total - tax_paid = subtotal"),
+            "test.p.b": adds_up("model.p.orders", "order_items_subtotal = subtotal"),
+            "test.p.c": {"resource_type": "test", "attached_node": "model.p.stg_products", "column_name": "product_id",
+                         "depends_on": {"nodes": ["model.p.stg_products"]}, "test_metadata": {"name": "unique", "kwargs": {"column_name": "product_id"}}},
+        },
+    }
+    orders = build_spec(manifest, "A")[0]["tables"]["RAW.ECOM.ORDERS"]["columns"]
+    assert orders["ORDER_TOTAL"]["gen"] == "sum" and set(orders["ORDER_TOTAL"]["of"]) == {"SUBTOTAL", "TAX_PAID"}
+    assert {k: v for k, v in orders["SUBTOTAL"].items() if k != "type"} == {
+        "gen": "total", "of": "RAW.ECOM.PRODUCTS.PRICE", "rows": "RAW.ECOM.ITEMS", "by": "ORDER_ID", "via": "SKU"}
+    assert orders["TAX_PAID"]["gen"] not in ("sum", "total")
+
+
 def test_a_key_the_sql_takes_apart_keeps_its_shape():
     from fauxflake.init import build_spec
 

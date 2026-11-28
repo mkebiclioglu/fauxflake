@@ -302,7 +302,7 @@ def duck_type(gen: dict) -> str:
         return "TIMESTAMP"
     if kind in ("object", "array"):
         return "JSON"
-    if kind in ("sequence", "dist", "fk"):
+    if kind in ("sequence", "dist", "fk", "sum", "total"):
         return "BIGINT"
     return "VARCHAR"
 

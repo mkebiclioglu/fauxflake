@@ -164,6 +164,31 @@ def test_the_things_a_table_of_readings_is_about_are_each_once_where_a_test_says
     assert rows == ids > 5 and read == 5
 
 
+def test_a_total_of_other_rows_and_a_sum_of_the_row_add_up_as_rows_arrive():
+    from fauxflake.spec import Spec
+
+    table = {"volume": {"rows_per_day": 40, "weekly": [1] * 7}, "lateness": {"p": [0, 1], "seconds": [0, 1]}}
+    money = {"gen": "dist", "type": "BIGINT", "p": [0, 1], "v": [1, 1000]}
+    spec = Spec.from_raw({"seed": 42, "start": "2025-01-01", "tables": {
+        "RAW.E.PRODUCTS": {**table, "columns": {"SKU": {"gen": "hash_id"}, "PRICE": money}},
+        "RAW.E.ORDERS": {**table, "columns": {
+            "ID": {"gen": "sequence"}, "TAX_PAID": money, "ORDER_TOTAL": {"gen": "sum", "of": ["SUBTOTAL", "TAX_PAID"], "type": "BIGINT"},
+            "SUBTOTAL": {"gen": "total", "of": "RAW.E.PRODUCTS.PRICE", "rows": "RAW.E.ITEMS", "by": "ORDER_ID", "via": "SKU", "type": "BIGINT"}}},
+        "RAW.E.ITEMS": {**table, "columns": {"ID": {"gen": "sequence"}, "ORDER_ID": {"gen": "fk", "ref": "RAW.E.ORDERS", "skew": 1.5},
+                                             "SKU": {"gen": "fk", "ref": "RAW.E.PRODUCTS", "skew": 1.5}}},
+    }}, ".")
+    with serve() as emu:
+        house = Warehouse(emu, spec, 1.0)
+        house.advance_to(datetime(2025, 1, 5))
+        house.advance_to(datetime(2025, 1, 8))  # (items that arrive later count towards their order)
+        cur = emu.cursor()
+        wrong = cur.execute("""select count(*) from RAW.E.ORDERS o left join (select i.ORDER_ID, sum(p.PRICE) s from RAW.E.ITEMS i
+                               join RAW.E.PRODUCTS p on p.SKU = i.SKU group by 1) t on t.ORDER_ID = o.ID
+                               where o.SUBTOTAL <> coalesce(t.s, 0) or o.ORDER_TOTAL <> o.SUBTOTAL + o.TAX_PAID""").fetchone()[0]
+        ordered = cur.execute("select count(*) from RAW.E.ORDERS where SUBTOTAL > 0").fetchone()[0]
+    assert wrong == 0 and ordered > 20
+
+
 def test_a_grain_gives_one_row_a_day_for_each_listed_value():
     from fauxflake.spec import Spec
 

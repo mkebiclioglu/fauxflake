@@ -626,6 +626,12 @@ class TableSQL:
             expr = lit(d.get("value"))
         elif gen == "valid_to":
             expr = "NULL::timestamp"  # (the next version's start: written once the table holds the rows, see _chain_versions)
+        elif gen == "sum":
+            # a total of other columns of the row, as a test says (`order_total = subtotal + tax_paid`)
+            parts = [str(c) for c in d.get("of") or [] if str(c) in self.t.columns]
+            expr = "(" + " + ".join(f"({self.expr(c, self.t.columns[c])})" for c in parts) + ")" if parts else "NULL"
+        elif gen == "total":
+            expr = "0"  # (the sum over another table's rows: written once those are there, see _totals)
         else:
             raise ValueError(f"{self.t.name}.{col}: unknown gen {gen!r}")
         if gen in ("event_time", "time_offset") and self.base == "g" and (self.grain_time() or ("", ""))[0] == col \
@@ -832,6 +838,7 @@ class Warehouse:
             if t.raw.get("mode") == "upsert":
                 self._keep_latest(t)
             self._chain_versions(t)
+        self._totals(only)
         if self.now is None:
             for name, rel in self.spec.existing.items():
                 db, schema, _ = name.split(".")
@@ -860,6 +867,30 @@ class Warehouse:
                 update {t.sql} as x set "{col}" = n.nxt::{kind} from (
                   select rowid as r, lead("{start}") over (partition by "{key}" order by "{start}", rowid) as nxt from {t.sql}) n
                 where x.rowid = n.r""")
+
+    def _totals(self, only: set[str] | None = None) -> None:
+        """A column that a test says is the sum of what other rows hold (an order's subtotal: the prices of its
+        items, `gen: total`), written once every table holds its rows; and then the columns of the row that add
+        it up with others (`gen: sum`, the order's total). An order with no items has a subtotal of 0."""
+        for t in self.spec.tables.values():
+            totals = {c: d for c, d in t.columns.items() if d.get("gen") == "total"}
+            if not totals or (only is not None and t.name not in only):
+                continue
+            for col, d in totals.items():
+                rows = self.spec.tables.get(str(d.get("rows", "")).upper())
+                source, _, value = str(d.get("of", "")).rpartition(".")
+                held = self.spec.tables.get(source.upper())
+                if rows is None or held is None:
+                    continue
+                self.cur.execute(f"""
+                    update {t.sql} as x set "{col}" = n.s from (
+                      select r."{d['by']}" as k, sum(h."{value}") as s
+                      from {rows.sql} r join {held.sql} h on h."{held.key[0]}" = r."{d['via']}" group by 1) n
+                    where x."{t.key[0]}" = n.k""")
+            for col, d in t.columns.items():
+                parts = [str(c) for c in d.get("of") or []] if d.get("gen") == "sum" else []
+                if parts and set(parts) & set(totals) and all(c in t.columns for c in parts):
+                    self.cur.execute(f'update {t.sql} set "{col}" = ' + " + ".join(f'"{c}"' for c in parts))
 
     def _keep_latest(self, t: Table) -> None:
         """An upsert-style source holds one row per key: the newest version that has arrived."""

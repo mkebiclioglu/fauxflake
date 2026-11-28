@@ -2264,6 +2264,137 @@ def periods_have_length(columns: dict[str, dict]) -> list[str]:
     return changed
 
 
+def _terms(e: exp.Expression, sign: int = 1) -> list[tuple[exp.Column, int]] | None:
+    """`a - b + c` as its columns, each with the sign it is added with; None for anything else."""
+    e = e.unnest()
+    if isinstance(e, exp.Column):
+        return [(e, sign)]
+    if isinstance(e, (exp.Add, exp.Sub)):
+        left, right = _terms(e.this, sign), _terms(e.expression, -sign if isinstance(e, exp.Sub) else sign)
+        return left + right if left is not None and right is not None else None
+    return None
+
+
+def _shape(e: exp.Expression) -> str | None:
+    """What is done to the one source column of an expression (`(x / 100)::numeric(16, 2)`), with the column left
+    out: two values that go through the same steps add up as their columns do."""
+    columns = list(e.find_all(exp.Column))
+    if len(columns) != 1:
+        return None
+    if not isinstance(e, exp.Column) and not all(isinstance(n, (exp.Column, exp.Identifier, exp.Literal, exp.Div, exp.Mul, exp.Cast, exp.TryCast,
+                                                               exp.Paren, exp.DataType, exp.DataTypeParam))
+                                                 for n in e.walk()):
+        return None  # (only scaling and casting keep a sum a sum)
+    return e.transform(lambda n: exp.column("_X_") if isinstance(n, exp.Column) else n).sql(comments=False)
+
+
+def _summed(manifest: dict, node_id: str, column: str) -> tuple[str, str, str] | None:
+    """A model's column that is `sum(x)` of a model it reads, grouped by one column of it, followed through the
+    model's CTEs: (that model, x, the column it is grouped by)."""
+    node = manifest["nodes"].get(node_id) or {}
+    try:
+        tree = sqlglot.parse_one(node.get("compiled_code") or "", read="snowflake")
+    except Exception:  # noqa: BLE001
+        return None
+    ctes = {c.alias.upper(): c.this for c in tree.find_all(exp.CTE)}
+    owners = {str(n.get("relation_name") or "").replace('"', "").upper(): uid for uid, n in manifest["nodes"].items()
+              if n.get("relation_name")}
+    select, name = tree, column.upper()
+    for _ in range(12):
+        if not isinstance(select, exp.Select) or select.args.get("from_") is None:
+            return None
+        froms = [select.args["from_"].this, *[j.this for j in select.args.get("joins") or []]]
+        named = {(t.alias_or_name or "").upper(): t for t in froms}
+        proj = next((p for p in select.expressions if not isinstance(p, exp.Star) and not (isinstance(p, exp.Column) and isinstance(p.this, exp.Star))
+                     and p.alias_or_name.upper() == name), None)
+        if proj is None:  # through `select *` or `orders.*`
+            stars = [p for p in select.expressions if isinstance(p, exp.Star) or (isinstance(p, exp.Column) and isinstance(p.this, exp.Star))]
+            within = [named.get(p.table.upper()) if isinstance(p, exp.Column) else (froms[0] if len(froms) == 1 else None) for p in stars]
+            within = [t for t in within if isinstance(t, exp.Table) and not t.args.get("db") and t.name.upper() in ctes]
+            if len(within) != 1:
+                return None
+            select = ctes[within[0].name.upper()]
+            continue
+        e = proj.unalias()
+        if isinstance(e, exp.Column):
+            t = named.get(e.table.upper()) if e.table else (froms[0] if len(froms) == 1 else None)
+            if not isinstance(t, exp.Table) or t.args.get("db") or t.name.upper() not in ctes:
+                return None
+            select, name = ctes[t.name.upper()], e.name.upper()
+            continue
+        group = select.args.get("group")
+        keys = list(group.expressions) if group is not None else []
+        if not isinstance(e, exp.Sum) or not isinstance(e.this, exp.Column) or len(froms) != 1 or len(keys) != 1:
+            return None
+        key = keys[0]
+        if isinstance(key, exp.Literal) and key.is_int and 0 < int(key.name) <= len(select.expressions):
+            key = select.expressions[int(key.name) - 1].unalias()
+        if not isinstance(key, exp.Column):
+            return None
+        t = froms[0]
+        for _ in range(6):  # (a CTE that is `select * from` a model)
+            if not isinstance(t, exp.Table) or t.args.get("db") or t.name.upper() not in ctes:
+                break
+            inner = ctes[t.name.upper()]
+            if not (isinstance(inner, exp.Select) and len(inner.expressions) == 1 and isinstance(inner.expressions[0], exp.Star)
+                    and not inner.args.get("joins") and not inner.args.get("where") and inner.args.get("from_") is not None):
+                return None
+            t = inner.args["from_"].this
+        if not isinstance(t, exp.Table) or not t.args.get("db"):
+            return None
+        owner = owners.get(".".join(p.name for p in t.parts).upper())
+        return (owner, e.this.name, key.name) if owner else None
+    return None
+
+
+def _adds_up(model: str, target: exp.Column, parts: list[exp.Column], worked_out, locate, manifest: dict,  # noqa: ANN001
+             tables: dict) -> tuple[tuple[str, str], dict] | None:
+    """`target = sum of parts` in a model, as a generator for the source column behind the target."""
+    held = worked_out(model, target.name)
+    shape = _shape(held[1]) if held else None
+    if shape is None or held[0] not in tables:
+        return None
+    table, column = held[0], next(iter(held[1].find_all(exp.Column))).name.upper()
+    own = [worked_out(model, c.name) for c in parts]
+    if all(o is not None and o[0] == table and _shape(o[1]) == shape for o in own):
+        names = [next(iter(o[1].find_all(exp.Column))).name.upper() for o in own]
+        if column not in names and all(n in tables[table]["columns"] for n in [column, *names]):
+            return (table, column), {"gen": "sum", "of": names}
+        return None
+    if len(parts) != 1 or own[0] is not None:
+        return None
+    summed = _summed(manifest, model, parts[0].name)
+    value = worked_out(summed[0], summed[1]) if summed else None
+    by = locate(summed[0], summed[2]) if summed else None
+    if not value or not by or _shape(value[1]) != shape or by[0] not in tables or value[0] not in tables:
+        return None
+    rows = tables[by[0]]["columns"]
+    via = [c for c, d in rows.items() if d.get("gen") == "fk" and str(d.get("ref", "")).upper() == value[0]]
+    if (rows.get(by[1]) or {}).get("gen") != "fk" or str(rows[by[1]].get("ref", "")).upper() != table or len(via) != 1:
+        return None
+    priced = next(iter(value[1].find_all(exp.Column))).name.upper()
+    return (table, column), {"gen": "total", "of": f"{value[0]}.{priced}", "rows": by[0], "by": by[1], "via": via[0]}
+
+
+def adding_up(totalled: list, worked_out, locate, manifest: dict, tables: dict) -> list[tuple[str, str, dict]]:  # noqa: ANN001
+    """What `expression_is_true` tests say adds up (`order_total = subtotal + tax_paid`, `order_items_subtotal =
+    subtotal`): (table, column, its generator). Within a row: one column is the sum of the others, when they all
+    come from one source table by the same steps (`cents_to_dollars`). Over other rows: one column is the sum of a
+    value of the rows that refer to it (an order's subtotal, the prices of its items)."""
+    out: dict[tuple[str, str], dict] = {}
+    for model, said in totalled:
+        left, right = _terms(said.this, 1), _terms(said.expression, -1)
+        terms = (left or []) + (right or []) if left and right else []
+        signs = [sign for _, sign in terms]
+        for alone in [i for i, sign in enumerate(signs) if signs.count(sign) == 1] if len(terms) >= 2 else []:
+            found = _adds_up(model, terms[alone][0], [c for i, (c, _) in enumerate(terms) if i != alone], worked_out, locate, manifest, tables)
+            if found:
+                out.setdefault(found[0], found[1])
+                break
+    return [(t, c, g) for (t, c), g in out.items()
+            if tables[t]["columns"].get(c, {}).get("gen") not in ("sequence", "hash_id", "fk")]
+
+
 def unique_together(table: dict, names: list[str]) -> str | None:
     """Make the combination of these columns unique in a generated table, changing as little as it can:
     a column nothing is known about gets a value of its own per row; a day with listed values becomes the
@@ -2547,6 +2678,7 @@ def analyse(manifest: dict, database: str) -> Analysis:
     keys: dict[str, str] = {}
     keyed: dict[str, dict[str, int]] = {}  # table: {column: how many `unique` tests come down to it}
     ordered: list[tuple[tuple[str, str, str], tuple[str, str, str]]] = []  # (the later, the earlier) of two times a test compares
+    totalled: list[tuple[str, exp.Expression]] = []  # (model, `a = b + c` a test says of its rows)
     together: list[tuple[str, list[str]]] = []  # (table, columns a test says are unique together)
     fks: dict[tuple[str, str], tuple[str, str]] = {}
     begins: list[tuple[tuple[str, str], tuple[str, str, str]]] = []  # (a column, the column whose text begins with its values)
@@ -2589,6 +2721,8 @@ def analyse(manifest: dict, database: str) -> Analysis:
                 ends = [place(node["attached_node"], c.name) or decided_by(node["attached_node"], c.name) for c in (later, earlier)]
                 if all(ends) and ends[0][0] == ends[1][0] and ends[0] != ends[1]:
                     ordered.append((ends[0], ends[1]))
+            if isinstance(said, exp.EQ):
+                totalled.append((node["attached_node"], said))
             kw = meta["kwargs"].get("arguments") or meta["kwargs"]
             only = re.fullmatch(r"\s*(\w+)\s+is\s+not\s+null\s*", str(kw.get("where") or (node.get("config") or {}).get("where") or ""), re.I)
             gate = locate(node["attached_node"], only[1]) if only and said is not None else None
@@ -3106,6 +3240,11 @@ def analyse(manifest: dict, database: str) -> Analysis:
             # releases follow one another every so often, and each has a date that comes before its release (the
             # first candidate is cut two weeks ahead): on the release's own schedule, some days earlier
             before.update(unique=True, every_days=after["every_days"], plus_days=int(after.get("plus_days") or 0) - 14)
+    for name, col, gen in adding_up(totalled, worked_out, locate, manifest, tables):
+        held = tables[name]["columns"][col]
+        tables[name]["columns"][col] = {**gen, **({"type": held["type"]} if held.get("type") else {})}
+        notes.append(f"{name}.{col}: a test says it is " + (f"{' + '.join(gen['of'])} of the same row" if gen["gen"] == "sum" else
+                     f"the sum of {gen['of']} over the {gen['rows']} rows of each") + "; generated so.")
     # `where server_id = '93myk...'` on a column that refers to another table's key: that table has a row with that id
     for name, table in tables.items():
         for col, gen in table["columns"].items():
