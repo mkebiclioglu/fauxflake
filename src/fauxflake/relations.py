@@ -1306,7 +1306,8 @@ def _ctas_with_columns(cursor, original, text: str):  # noqa: ANN001, ANN202
 # ---------------------------------------------------------------- CREATE TABLE t CLONE s
 
 _CLONE = re.compile(_LEAD + r"create\s+(?P<replace>or\s+replace\s+)?(?:(?P<kind>transient|temporary|temp)\s+)?table\s+(?P<exists>if\s+not\s+exists\s+)?"
-                    r"(?P<name>" + _NAME + r")\s+clone\s+(?P<source>" + _NAME + r")(?P<rest>(?:\s+copy\s+(?:grants|tags))*)\s*;?\s*$")
+                    r"(?P<name>" + _NAME + r")(?P<before>(?:\s+copy\s+(?:grants|tags))*)\s+clone\s+(?P<source>" + _NAME + r")"
+                    r"(?P<rest>(?:\s+copy\s+(?:grants|tags))*)\s*;?\s*$")  # (COPY GRANTS / COPY TAGS on either side of CLONE)
 
 
 def _clone(cursor, original, m: re.Match, text: str):  # noqa: ANN001, ANN202
@@ -1324,7 +1325,7 @@ def _clone(cursor, original, m: re.Match, text: str):  # noqa: ANN001, ANN202
     if exists and not m.group("replace"):
         raise _error(f"SQL compilation error:\nObject '{fq[2]}' already exists.", 2002, "42710")
     kept_grants = duck.execute(f"select * from {GRANTS} where database_name = ? and schema_name = ? and name = ?", list(fq)).fetchall() \
-        if exists and re.search(r"(?i)copy\s+grants", m.group("rest") or "") else []
+        if exists and re.search(r"(?i)copy\s+grants", (m.group("before") or "") + (m.group("rest") or "")) else []
     scratch = (fq[0], fq[1], fq[2] + "__FX_CLONE")
     # DuckDB's own statement for the source, made under the scratch name: CREATE TABLE <name>(<columns>);
     ddl = re.sub(r"(?is)^\s*create\s+table\s+(?:\S+?)\s*\(", f"create table {_sql_name(scratch)}(", made[0], count=1)

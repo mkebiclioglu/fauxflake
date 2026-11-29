@@ -161,3 +161,15 @@ def test_view_column_comments_as_dbt_writes_them(run):
     text = "id \"with double quotes\" and 'single quotes'; '''abc''' -- /* comment */ [$]lbl[$]"
     run('create or replace view vc ( "ID" COMMENT $$' + text + '$$, "V" COMMENT $$$$ ) as ( select id, v from base )')
     assert run("select column_name, comment from information_schema.columns where table_name = 'VC' order by 1") == [("ID", text), ("V", None)]
+
+
+def test_a_clone_replaces_a_table_whatever_side_of_clone_copy_grants_is_on(run):
+    # the last statement of a batched full refresh: the table rebuilt aside, then swapped in by a clone
+    run("create or replace table staged (id int, v varchar)")
+    run("insert into staged values (1, 'a'), (2, 'b')")
+    run("create or replace table live (id int)")
+    run("insert into live values (9)")
+    run("create or replace table live copy grants copy tags clone staged")
+    assert run("select * from live order by 1") == [(1, "a"), (2, "b")]
+    run("create or replace table live clone staged copy grants copy tags")
+    assert run("select count(*) from live") == [(2,)]
