@@ -124,6 +124,23 @@ def scenario(name: str, first_day: date, days: int = 2) -> Scenario:
     return Scenario(name=name, start=first_day, end=first_day + timedelta(days=days - 1), **SCENARIOS[name])
 
 
+_SNOWFLAKE_TYPES = [  # the names Snowflake has and DuckDB does not, as DuckDB spells them
+    (r"^(NUMBER|NUMERIC)\s*\(", "DECIMAL("), (r"^(NUMBER|NUMERIC)$", "DECIMAL(38,0)"),
+    (r"^(TIMESTAMP_NTZ|DATETIME)(\(\d+\))?$", "TIMESTAMP"), (r"^(VARIANT|OBJECT|ARRAY)$", "JSON"),
+    (r"^(STRING|CHARACTER|CHAR VARYING|NCHAR|NVARCHAR2?)(\(\d+\))?$", "VARCHAR"), (r"^(FLOAT4|FLOAT8|REAL|DOUBLE PRECISION)$", "DOUBLE"),
+    (r"^BYTEINT$", "TINYINT"), (r"^VARBINARY$", "BLOB"),
+]
+
+
+def duck_type(kind: str) -> str:
+    """A column's `type` in the spec, written as Snowflake names it (NUMBER(12,2), TIMESTAMP_NTZ) or as DuckDB does."""
+    text = str(kind).strip()
+    for pattern, duck in _SNOWFLAKE_TYPES:
+        if re.match(pattern, text, re.IGNORECASE):
+            return re.sub(pattern, duck, text, count=1, flags=re.IGNORECASE)
+    return text
+
+
 class TableSQL:
     def __init__(self, spec: Spec, table: Table, scenario: Scenario | None = None):
         self.spec, self.t, self.sc = spec, table, scenario
@@ -685,7 +702,7 @@ class TableSQL:
             # one row has none: the root of a tree (`where parent_id is null`, asked for as a single value)
             expr = f"case when g = 0 then NULL else {expr} end"
         if d.get("type"):
-            expr = f"({expr})::{d['type']}"
+            expr = f"({expr})::{duck_type(d['type'])}"
         return expr
 
     def select(self, with_new_column: bool = False) -> str:
@@ -878,7 +895,7 @@ class Warehouse:
             if d.get("gen") != "valid_to":
                 continue
             start, key = str(d.get("from") or "DBT_VALID_FROM"), str(d.get("by") or t.key[0])
-            kind = d.get("type") or "timestamp"
+            kind = duck_type(d.get("type") or "timestamp")
             self.cur.execute(f"""
                 update {t.sql} as x set "{col}" = n.nxt::{kind} from (
                   select rowid as r, lead("{start}") over (partition by "{key}" order by "{start}", rowid) as nxt from {t.sql}) n

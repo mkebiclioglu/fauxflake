@@ -32,7 +32,6 @@ from pathlib import Path
 from typing import Callable
 
 import sqlglot
-import yaml
 from sqlglot import exp
 
 from . import emulator
@@ -349,12 +348,16 @@ def _fq(relation_name: str) -> str:
 
 
 class Fitter:
-    def __init__(self, emu, spec_path: Path, log: Log = print, bounds: dict | None = None) -> None:  # noqa: ANN001
+    def __init__(self, emu, spec_path: Path, log: Log = print, bounds: dict | None = None,  # noqa: ANN001
+                 homes: dict[str, Path] | None = None) -> None:
+        from .specfile import SpecFiles
+
         self.emu, self.path, self.log = emu, Path(spec_path), log
         self.bounds = bounds or {}
-        text = self.path.read_text()
-        self.header = "".join(line + "\n" for line in text.splitlines() if line.startswith("#"))
-        self.spec = yaml.safe_load(text)
+        self.files = SpecFiles(self.path)
+        self.homes = homes if self.files.split else None  # (where a table found while fitting goes, in a spec kept in folders)
+        self.header = self.files.header
+        self.spec = self.files.raw
         self.tables: dict[str, dict] = self.spec.setdefault("tables", {})
         self.existing: dict[str, dict] = self.spec.get("existing") or {}
         self.nodes: dict[str, dict] = {}
@@ -380,13 +383,48 @@ class Fitter:
         self.sql_of: dict[str, str] = {}
         self.by_rel: dict[str, str] = {}
         self.parents: dict[str, set[str]] = {}
+        self.scope: set[str] | None = None  # `fit --select`: the nodes fitted, with all they read; None is all of them
+        self.scope_tables: set[str] | None = None  # the generated tables those nodes read
+        self.scope_names: list[str] = []
+
+    def set_scope(self, manifest: dict, picked: set[str]) -> None:
+        """Fit only the nodes `picked` (what `--select` chose, with everything they read): only the source tables
+        they read are generated, and each build builds only them."""
+        nodes, sources = manifest["nodes"], manifest.get("sources", {})
+        self.scope = set(picked)
+        self.scope_names = sorted({nodes[uid]["name"] for uid in picked if uid in nodes})
+        named = {_fq(f'{n["database"]}.{n["schema"]}.{n.get("identifier") or n["name"]}')
+                 for uid, n in sources.items() if any(uid in nodes[p]["depends_on"]["nodes"] for p in picked if p in nodes)}
+        # (and a table a model reads by its written-out name, not through source())
+        code = " ".join((nodes[uid].get("compiled_code") or nodes[uid].get("raw_code") or "").upper().replace('"', "")
+                        for uid in picked if uid in nodes)
+        named |= {fq for fq in self.tables if fq in code or fq.split(".", 1)[1] in code}
+        # the tables those refer to: a reference is drawn from its parent's keys
+        stack = list(named)
+        while stack:
+            text = json.dumps(self.tables.get(stack.pop()) or {}, default=str)
+            for ref in {m.upper() for m in re.findall(r'"ref": "([^"]+)"', text)}:
+                if ref in self.tables and ref not in named:
+                    named.add(ref)
+                    stack.append(ref)
+        self.scope_tables = named & set(self.tables)
+
+    def _within_scope(self, selected: list[str]) -> list[str]:
+        """What a build round selects, kept to the nodes `--select` chose."""
+        if self.scope is None:
+            return selected
+        chosen = self._selected(selected)
+        names = self.scope_names if chosen is None else sorted(
+            {self.nodes[uid]["name"] for uid in chosen & self.scope if uid in self.nodes}) or self.scope_names
+        # (a test only when everything it reads is built: one that also reads a model left out would fail for that)
+        return ["--select", *names, "--indirect-selection", "cautious"]
 
     # --- the spec
 
     def save(self) -> None:
         if self.existing:
             self.spec["existing"] = self.existing
-        self.path.write_text(self.header + yaml.safe_dump(self.spec, sort_keys=False, default_flow_style=None, width=110))
+        self.files.write(self.spec, self.header, self.homes)
 
     def generate(self, scale: float | None = None, history: int = 3, only: set[str] | None = None):  # noqa: ANN201
         from .generate import Warehouse
@@ -405,6 +443,8 @@ class Fitter:
         wh = Warehouse(self.emu, spec, scale)
         if only is None and not os.environ.get("FAUXFLAKE_FIT_REGENERATE_ALL"):
             only = self._changed_since_generated(spec, scale, history)
+        if self.scope_tables is not None:  # (`--select`: the tables the chosen models read, and no others)
+            only = self.scope_tables if only is None else only & self.scope_tables
         if only is None or only:
             wh.advance_to(datetime.combine(spec.start, datetime.min.time()) + timedelta(days=history),
                           only={t for t in only if t in spec.tables} if only is not None else None)
@@ -3839,10 +3879,8 @@ class Fitter:
                    for uid, n in manifest.get("sources", {}).items()}
         failures: dict[str, str] = {}
         todo = set(order)
-        if os.environ.get("FAUXFLAKE_FIT_ONLY"):  # for working on the fitter: these models and what they read
-            wanted = set(Path(os.environ["FAUXFLAKE_FIT_ONLY"]).read_text().split())
-            picked = {uid for uid in order if nodes[uid]["name"] in wanted}
-            todo = picked | {a for uid in picked for a in self._ancestors(uid) if a in todo}
+        if self.scope is not None:  # `fit --select`: those models and what they read
+            todo = {uid for uid in todo if uid in self.scope}
             order = [uid for uid in order if uid in todo]
         for n_pass in range(1, passes + 1):
             self.generate()
@@ -3974,10 +4012,7 @@ class Fitter:
                                           keeps=kept_columns(rel))
                     except Exception:  # noqa: BLE001, S110
                         pass
-            # for working on the fitter: FAUXFLAKE_FIT_SELECT="+model_a +model_b" builds only those
-            if os.environ.get("FAUXFLAKE_FIT_SELECT"):
-                selected = ["--select", *os.environ["FAUXFLAKE_FIT_SELECT"].split()]
-            elif fresh:
+            if fresh:
                 selected = []
             if fresh:
                 project.build_prior(self.existing)
@@ -4012,7 +4047,7 @@ class Fitter:
             os.environ["FAUXFLAKE_TESTS_DO_NOT_BLOCK"] = "1"  # (every failing test in one round; see DbtProject.invoke)
             took["ready"] = time.monotonic()
             try:
-                project.invoke(["build", *selected], silent=True)
+                project.invoke(["build", *self._within_scope(selected)], silent=True)
             finally:
                 os.environ.pop("FAUXFLAKE_TESTS_DO_NOT_BLOCK", None)
             took["built"] = time.monotonic()

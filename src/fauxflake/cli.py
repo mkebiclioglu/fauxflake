@@ -393,12 +393,143 @@ def query(spec_path, project_dir, db_path, schema, limit, sql_file, model, sql):
             results.append((names, rows, cur.fetchone() is not None))
         conn.close()
     for names, rows, more in results:
-        widths = [min(60, max(len(n), *(len(r[i]) for r in rows))) if rows else len(n) for i, n in enumerate(names)]
-        click.echo("  ".join(n.ljust(w) for n, w in zip(names, widths)))
-        click.echo("  ".join("-" * w for w in widths))
-        for row in rows:
-            click.echo("  ".join(v[:60].ljust(w) for v, w in zip(row, widths)))
+        _print_table(names, rows)
         click.echo(f"({len(rows)} row{'s' if len(rows) != 1 else ''}{', more not shown' if more else ''})")
+
+
+@main.command()
+@click.option("--spec", "spec_path", default="fauxflake.yml", show_default=True)
+@click.option("-n", "--rows", default=5, show_default=True, help="Rows to show of each table.")
+@click.argument("tables", nargs=-1)
+def sample(spec_path, rows, tables):
+    """Show a few generated rows of source tables, to see what their spec makes: `fauxflake sample ORDERS`.
+
+    A table is named in full (RAW.SHOP.ORDERS) or by its last part; with none named, every table is shown.
+    Nothing runs but the generator: no dbt, no Snowflake."""
+    import re
+
+    from .emulator import engine
+    from .generate import Warehouse
+
+    spec = Spec.load(spec_path)
+    wanted = []
+    for name in tables:
+        hits = [t for t in spec.tables if t == name.upper() or t.endswith("." + name.upper())]
+        if not hits:
+            raise click.ClickException(f"no table {name} in {spec_path}")
+        wanted += [t for t in hits if t not in wanted]
+    wanted = wanted or list(spec.tables)
+    needed, stack = set(wanted), list(wanted)  # (and the tables they draw values from: keys, totals)
+    while stack:
+        text = json.dumps(spec.tables[stack.pop()].raw, default=str).upper()
+        for other in spec.tables:
+            if other not in needed and re.search(rf'"{re.escape(other)}(\.\w+)?"', text):
+                needed.add(other)
+                stack.append(other)
+    busiest = max(float((spec.tables[t].raw.get("volume") or {}).get("rows_per_day", 1000)) for t in needed)
+    with engine() as emu:
+        wh = Warehouse(emu, spec, min(1.0, 200.0 / max(busiest, 1.0)))
+        wh.advance_to(_start(spec, 3), only=needed)
+        for name in wanted:
+            cur = emu.duck.execute(f"select * from {spec.tables[name].sql} limit {int(rows)}")
+            names = [d[0] for d in cur.description]
+            values = [["NULL" if v is None else str(v) for v in row] for row in cur.fetchall()]
+            click.echo(click.style(name, bold=True))
+            if len(names) > 6:  # (a wide table: one row after another, a column to a line)
+                width = max(len(n) for n in names)
+                for i, row in enumerate(values):
+                    click.echo(f"  row {i + 1}")
+                    for n, v in zip(names, row):
+                        click.echo(f"    {n.ljust(width)}  {v[:100]}")
+            else:
+                _print_table(names, values)
+            click.echo()
+
+
+@main.command()
+@click.option("--project-dir", default=".", show_default=True)
+@click.option("--db-path", default=None, help="Where the run kept its data. Default: the project's .fauxflake/warehouse (see --keep).")
+@click.option("--out", default=None, help="Where to write it. Default: repro/<model> in the project.")
+@click.option("--rows", default=None, type=int, help="Keep at most so many rows of each table it reads.")
+@click.argument("model")
+def repro(project_dir, db_path, out, rows, model):
+    """Cut one model out of a kept warehouse: its SQL and only the tables it reads.
+
+    After `fauxflake build --keep`, `fauxflake repro my_model` writes repro/my_model/model.sql and a warehouse of a few
+    tables beside it. `fauxflake query --db-path repro/my_model/warehouse -f repro/my_model/model.sql` runs the model
+    again in a second, with no dbt and no project: small enough to share, or to keep as a test."""
+    import shutil
+    from pathlib import Path
+
+    from . import emulator, objects
+
+    db_path = Path(db_path or Path(project_dir) / ".fauxflake" / "warehouse")
+    if not list(db_path.glob("*.db")):
+        raise click.ClickException(f"no warehouse in {db_path}: run `fauxflake build --keep` first")
+    manifest_path = Path(project_dir) / "target" / "emulator" / "manifest.json"
+    if not manifest_path.exists():
+        raise click.ClickException("no manifest: build the project first")
+    manifest = json.loads(manifest_path.read_text())
+    nodes, sources = manifest["nodes"], manifest.get("sources") or {}
+    node = next((n for n in nodes.values() if n.get("name") == model and n["resource_type"] in ("model", "snapshot")), None)
+    compiled = next(iter((Path(project_dir) / "target" / "emulator" / "compiled").rglob(f"{model}.sql")), None)
+    if node is None or compiled is None:
+        raise click.ClickException(f"no compiled SQL for model {model!r}: build the project first")
+
+    def name(n: dict) -> str:
+        if n.get("relation_name"):
+            return ".".join(part.strip('"') for part in n["relation_name"].split(".")).upper()
+        return f'{n["database"]}.{n["schema"]}.{n.get("identifier") or n["name"]}'.upper()
+
+    reads, stack = set(), list(node["depends_on"]["nodes"])
+    while stack:  # (an ephemeral model is written into the SQL: what it reads is read)
+        uid = stack.pop()
+        parent = nodes.get(uid) or sources.get(uid)
+        if parent is None:
+            continue
+        if (parent.get("config") or {}).get("materialized") == "ephemeral":
+            stack += parent["depends_on"]["nodes"]
+        else:
+            reads.add(name(parent))
+    target = Path(out or Path(project_dir) / "repro" / model)
+    shutil.rmtree(target / "warehouse", ignore_errors=True)
+    (target / "warehouse").mkdir(parents=True)
+    (target / "model.sql").write_text(compiled.read_text().strip() + "\n")
+    for side in ("fauxflake.json", objects.FUNCTIONS_FILE):
+        if (db_path / side).exists():
+            shutil.copy(db_path / side, target / "warehouse" / side)
+    copied = {}
+    with emulator.serve(db_path=str(db_path), keep=True) as emu:
+        for file in db_path.glob("*.db"):
+            emu.ensure_database(file.stem, "PUBLIC")
+        for fq in sorted(reads):
+            db, schema, table = fq.split(".")
+            alias = f"repro_{db}".lower()
+            if alias not in {r[0] for r in emu.duck.execute("select database_name from duckdb_databases()").fetchall()}:
+                emu.duck.execute(f"attach '{target / 'warehouse' / (db.upper() + '.db')}' as {alias}")
+            emu.duck.execute(f'create schema if not exists {alias}."{schema.upper()}"')
+            limit = f" limit {int(rows)}" if rows else ""
+            try:
+                emu.duck.execute(f'create or replace table {alias}."{schema.upper()}"."{table.upper()}" as '
+                                 f'select * from "{db.upper()}"."{schema.upper()}"."{table.upper()}"{limit}')
+            except Exception as e:  # noqa: BLE001 - named, and the rest still copied
+                click.echo(f"  could not copy {fq}: {str(e).splitlines()[0]}", err=True)
+                continue
+            (copied[fq],) = emu.duck.execute(f'select count(*) from {alias}."{schema.upper()}"."{table.upper()}"').fetchone()
+        for alias in {f"repro_{fq.split('.')[0]}".lower() for fq in copied}:
+            emu.duck.execute(f"detach {alias}")
+    for fq, n in copied.items():
+        click.echo(f"  {fq}: {n:,} rows")
+    click.echo(f"wrote {target}: model.sql and {len(copied)} table(s). Run it again with:\n"
+               f"  fauxflake query --db-path {target / 'warehouse'} -f {target / 'model.sql'}")
+
+
+def _print_table(names: list[str], rows: list[list[str]]) -> None:
+    widths = [min(60, max(len(n), *(len(r[i]) for r in rows))) if rows else len(n) for i, n in enumerate(names)]
+    click.echo("  ".join(n.ljust(w) for n, w in zip(names, widths)))
+    click.echo("  ".join("-" * w for w in widths))
+    for row in rows:
+        click.echo("  ".join(v[:60].ljust(w) for v, w in zip(row, widths)))
 
 
 @main.command()
@@ -508,6 +639,11 @@ def why(spec_path, project_dir, db_path, every, unique, models):
                    + (f" ({without} of them read no source data)" if without else ""))
 
 
+def _selectors(select: tuple[str, ...]) -> list[str] | None:
+    """`-s a -s "b c"` as dbt's `--select a b c`."""
+    return [part for s in select for part in s.split()] or None
+
+
 @main.command()
 @click.option("--spec", "spec_path", default="fauxflake.yml", show_default=True)
 @click.option("--project-dir", default=".", show_default=True)
@@ -517,7 +653,11 @@ def why(spec_path, project_dir, db_path, every, unique, models):
               help="Try the spec out (run the models, build the project) and learn from what fails.")
 @click.option("--fit-tests", is_flag=True,
               help="Also fit the data to the tests that fail on it (unique keys, accepted values, singular tests); by default they are reported.")
-def init(spec_path, project_dir, database, force, fit, fit_tests):
+@click.option("--select", "-s", "select", multiple=True,
+              help="Fit only these models (dbt's selector syntax, repeatable) and what they read: quicker on a large project.")
+@click.option("--split", is_flag=True,
+              help="Keep the source tables in a fauxflake/ folder beside the spec, a file to each dbt source.")
+def init(spec_path, project_dir, database, force, fit, fit_tests, select, split):
     """Write a spec from the dbt project itself, then fit it until the project builds.
     Needs no Snowflake access."""
     from pathlib import Path
@@ -529,7 +669,7 @@ def init(spec_path, project_dir, database, force, fit, fit_tests):
 
     from .dbt import DbtProject, emulator_output
     from .emulator import serve
-    from .init import production_target, write_spec
+    from .init import SelectsNothing, production_target, write_spec
 
     path = Path(spec_path)
     if path.exists() and not force:
@@ -542,8 +682,11 @@ def init(spec_path, project_dir, database, force, fit, fit_tests):
     # on disk, so that a project with thousands of models is bounded by DuckDB's buffer pool, not by RAM
     with tempfile.TemporaryDirectory(prefix="fauxflake-") as scratch, serve(db_path=scratch if fit else None) as emu:
         emulator_temp(scratch)
-        notes = write_spec(DbtProject(project_dir, emulator_output(emu.port, database)), path, database, emu,
-                           fit=fit, log=click.echo)
+        try:
+            notes = write_spec(DbtProject(project_dir, emulator_output(emu.port, database)), path, database, emu,
+                               fit=fit, log=click.echo, select=_selectors(select), split=split)
+        except SelectsNothing as e:
+            raise click.ClickException(str(e)) from None
     spec = Spec.load(path)
     click.echo(f"wrote {path}: {len(spec.tables)} source tables, "
                f"{sum(len(t.columns) for t in spec.tables.values())} columns")
@@ -557,7 +700,11 @@ def init(spec_path, project_dir, database, force, fit, fit_tests):
 @click.option("--project-dir", default=".", show_default=True)
 @click.option("--fit-tests", is_flag=True,
               help="Also fit the data to the tests that fail on it (unique keys, accepted values, singular tests); by default they are reported.")
-def fit(spec_path, project_dir, fit_tests):
+@click.option("--select", "-s", "select", multiple=True,
+              help="Fit only these models (dbt's selector syntax, repeatable) and what they read: quicker on a large project.")
+@click.option("--split", is_flag=True,
+              help="Keep the source tables in a fauxflake/ folder beside the spec, a file to each dbt source.")
+def fit(spec_path, project_dir, fit_tests, select, split):
     """Bring the spec up to date with the project. Keeps what you edited.
 
     New sources and columns the models read are added, then the project is run on generated
@@ -566,7 +713,7 @@ def fit(spec_path, project_dir, fit_tests):
 
     from .dbt import DbtProject, emulator_output
     from .emulator import serve
-    from .init import update_spec
+    from .init import SelectsNothing, update_spec
 
     path = Path(spec_path)
     if not path.exists():
@@ -584,7 +731,11 @@ def fit(spec_path, project_dir, fit_tests):
         os.environ["FAUXFLAKE_TARGET"] = production_target(project_dir)  # the same target `init` fitted
     with tempfile.TemporaryDirectory(prefix="fauxflake-") as scratch, serve(db_path=scratch) as emu:
         emulator_temp(scratch)
-        notes = update_spec(DbtProject(project_dir, emulator_output(emu.port, database)), path, database, emu, log=click.echo)
+        try:
+            notes = update_spec(DbtProject(project_dir, emulator_output(emu.port, database)), path, database, emu, log=click.echo,
+                                select=_selectors(select), split=split)
+        except SelectsNothing as e:
+            raise click.ClickException(str(e)) from None
     spec = Spec.load(path)
     click.echo(f"updated {path}: {len(spec.tables)} source tables, {sum(len(t.columns) for t in spec.tables.values())} columns")
     for note in notes:

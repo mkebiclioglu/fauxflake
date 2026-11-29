@@ -17,7 +17,6 @@ import statistics
 from datetime import timedelta
 from pathlib import Path
 
-import yaml
 
 DECLARED = {"lifecycle", "template", "sequence", "hash_id", "event_time", "updated_at", "loaded_at", "constant"}
 OFFSET_P = [0, 0.05, 0.25, 0.5, 0.75, 0.95, 1]
@@ -249,14 +248,12 @@ def _monotonic(values: list[float]) -> list[float]:
     return out
 
 
-class _Dumper(yaml.SafeDumper):
-    def ignore_aliases(self, data):  # repeat shared lists instead of emitting &anchors
-        return True
-
-
 def profile_spec(path: str | Path, conn, *, days: int = 90, sample_pct: float | None = None,
                  k_anonymity: int = 50, max_categories: int = 50, log=print) -> list[str]:
-    raw = yaml.safe_load(Path(path).read_text())
+    from .specfile import SpecFiles
+
+    files = SpecFiles(path)
+    raw = files.raw
     done = []
     for name, t in raw["tables"].items():
         log(f"profiling {name}")
@@ -264,8 +261,6 @@ def profile_spec(path: str | Path, conn, *, days: int = 90, sample_pct: float | 
                       k_anonymity=k_anonymity, max_categories=max_categories, log=log)
         done.append(name)
     calibrate(raw, conn, log)
-    Path(path).write_text(
-        "# Measured by `fauxflake profile`. Aggregates only; review the diff like code.\n"
-        + yaml.dump(raw, Dumper=_Dumper, sort_keys=False, default_flow_style=None, width=110)
-    )
+    files.write(raw, "# yaml-language-server: $schema=https://mkebiclioglu.github.io/fauxflake/schema/fauxflake.schema.json\n"
+                     "# Measured by `fauxflake profile`. Aggregates only; review the diff like code.\n")
     return done

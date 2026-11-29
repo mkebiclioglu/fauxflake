@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://mkebiclioglu.github.io/fauxflake/schema/fauxflake.schema.json
 # What the raw sources look like. Aggregates only: no rows ever leave Snowflake.
 # `fauxflake profile` measures volume, lateness and plain columns from prod;
 # keys, foreign keys and lifecycles are declared by hand.

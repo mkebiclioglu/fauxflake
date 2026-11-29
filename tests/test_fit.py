@@ -1,13 +1,13 @@
 """`init` on a project that tells static analysis almost nothing: the spec is learned by running it."""
 
-from pathlib import Path
-
 import yaml
 from click.testing import CliRunner
 
 from fauxflake.cli import main
 
-PROJECT = Path(__file__).parent / "projects" / "fit_me"
+from conftest import fixture_project  # noqa: E402
+
+PROJECT = fixture_project("fit_me")
 
 
 def test_init_learns_the_spec_by_running_the_project(tmp_path, monkeypatch):
@@ -107,3 +107,21 @@ select dim_product_detail_id::varchar as product_details_id, mrr::number as mrr 
     assert out.exit_code == 0, out.output
     assert "generated data: 1/1 models, seeds and snapshots build; 1/1 tests pass" in out.output
     assert "retyped" in out.output  # (one side of the union or the other, as the error names it)
+
+
+def test_fit_select_fits_only_the_chosen_models_and_what_they_read(tmp_path):
+    spec_path = tmp_path / "fauxflake.yml"
+    runner = CliRunner()
+    assert runner.invoke(main, ["init", "--project-dir", str(PROJECT), "--spec", str(spec_path)]).exit_code == 0
+    spec = yaml.safe_load(spec_path.read_text())
+    del spec["tables"]["RAW.APP.EVENTS"]["columns"]["REGION_CODE"]
+    spec_path.write_text(yaml.safe_dump(spec, sort_keys=False))
+    out = runner.invoke(main, ["fit", "--project-dir", str(PROJECT), "--spec", str(spec_path), "--select", "fct_events"])
+    assert out.exit_code == 0, out.output
+    # fct_events and stg_events, which it reads; none of the five other models
+    assert "trying the spec out on 2 models" in out.output
+    assert "generated data: 2/2 models" in out.output, out.output
+    after = yaml.safe_load(spec_path.read_text())["tables"]["RAW.APP.EVENTS"]
+    assert after["columns"]["REGION_CODE"]["v"] == [40, 60, 70]
+    nothing = runner.invoke(main, ["fit", "--project-dir", str(PROJECT), "--spec", str(spec_path), "-s", "no_such_model"])
+    assert nothing.exit_code != 0 and "selects no model" in nothing.output

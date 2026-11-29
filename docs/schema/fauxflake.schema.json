@@ -1,0 +1,163 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mkebiclioglu.github.io/fauxflake/schema/fauxflake.schema.json",
+  "title": "fauxflake spec",
+  "description": "What fauxflake generates for a dbt project's sources. Reference: https://mkebiclioglu.github.io/fauxflake/spec/",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "seed": {"type": "integer", "description": "Every generated value is a function of (seed, table, column, row number): another seed, other data."},
+    "start": {"type": ["string", "null"], "format": "date", "description": "The first event day of the generated history, YYYY-MM-DD."},
+    "history": {"type": "integer", "minimum": 1, "description": "Days of history the warehouse holds when a run begins (60 by default)."},
+    "recent": {"type": "integer", "minimum": 1, "description": "With `older`: the last days of the history that hold the full volume."},
+    "older": {"type": "number", "minimum": 0, "maximum": 1, "description": "With `recent`: the share of the volume the days before them hold."},
+    "least_rows": {"type": "integer", "minimum": 0, "description": "Every table holds at least this many rows at any scale (for projects that pick tables by size)."},
+    "tables": {
+      "type": "object",
+      "description": "One entry per source table, named DATABASE.SCHEMA.TABLE.",
+      "propertyNames": {"pattern": "^[^.]+\\.[^.]+\\.[^.]+$"},
+      "additionalProperties": {"$ref": "#/$defs/table"}
+    },
+    "existing": {
+      "type": "object",
+      "description": "Relations the project reads before it builds them (its own previous output): they start each run empty.",
+      "additionalProperties": {
+        "type": ["object", "null"],
+        "properties": {
+          "columns": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Column name to Snowflake type."},
+          "as": {"enum": ["table", "view"]},
+          "keeps": {"type": ["object", "array"], "description": "Columns a snapshot table still has from an earlier version of its model."}
+        }
+      }
+    },
+    "udfs": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Stand-ins, in DuckDB SQL, for functions that exist only in your account."},
+    "locations": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Cloud storage prefixes COPY INTO reads from a local directory instead: {\"s3://bucket/x\": ./fixtures/x}."},
+    "time_travel": {"type": "array", "items": {"type": "string"}, "description": "Tables (DB.SCHEMA.TABLE) whose earlier states are kept from the first statement, for AT and BEFORE."},
+    "account": {
+      "type": "object",
+      "description": "What the account holds, as SHOW lists it: warehouses, resource_monitors, network_policies, users, roles and other kinds, and parameters set on the account.",
+      "properties": {"parameters": {"type": "object"}},
+      "additionalProperties": {"type": "array", "items": {"type": "object"}}
+    },
+    "dbt": {
+      "type": "object",
+      "properties": {
+        "database": {"type": "string", "description": "Where dbt builds the models (ANALYTICS by default)."},
+        "target": {"type": "string", "description": "The name target.name sees."},
+        "role": {"type": "string", "description": "The role the build runs as (masking and row access policies apply to it)."},
+        "env": {"type": "object", "description": "Placeholders for environment variables the project requires."},
+        "expected_failures": {"type": "array", "items": {"type": "string"}, "description": "Tests that state facts about production data the generated data does not share: left out of the build."},
+        "first": {"type": "array", "items": {"type": "string"}, "description": "dbt commands run before each build, such as [seed]."}
+      }
+    }
+  },
+  "$defs": {
+    "distribution": {
+      "type": "object",
+      "description": "A distribution given by its quantiles: p are cumulative probabilities from 0 to 1, and the other list holds the value at each.",
+      "properties": {
+        "p": {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 1}, "minItems": 2},
+        "seconds": {"type": "array", "items": {"type": "number"}, "minItems": 2}
+      },
+      "required": ["p", "seconds"]
+    },
+    "table": {
+      "type": "object",
+      "properties": {
+        "volume": {
+          "type": "object",
+          "properties": {
+            "rows_per_day": {"type": "number", "minimum": 0, "description": "Rows a day (at scale 1)."},
+            "weekly": {"type": "array", "items": {"type": "number", "minimum": 0}, "minItems": 7, "maxItems": 7, "description": "A factor for each weekday, Monday first."},
+            "growth_per_year": {"type": "number", "description": "0.3 is 30% more rows a year."},
+            "noise": {"type": "number", "minimum": 0, "description": "Day-to-day variation, as a share of the volume."},
+            "as_of": {"type": "string", "description": "The day rows_per_day is measured on (the start by default)."}
+          }
+        },
+        "lateness": {"$ref": "#/$defs/distribution", "description": "How long after its event a row is loaded, in seconds, as quantiles."},
+        "duplicate_rate": {"type": "number", "minimum": 0, "maximum": 1, "description": "The share of rows loaded twice, as an at-least-once loader does."},
+        "intraday": {"type": "object", "properties": {"p": {"type": "array"}, "hours": {"type": "array"}}, "description": "When in the day events happen, as quantiles of the hour."},
+        "mode": {"enum": ["upsert"], "description": "upsert: the table holds the latest version of each key, not every version."},
+        "scale": {"type": "boolean", "description": "false: the table keeps its volume whatever --scale says (a small lookup table)."},
+        "grain": {"type": "array", "items": {"type": "string"}, "description": "A table of readings: one row a day (or an hour) for each combination of these columns."},
+        "gaps": {"type": "number", "minimum": 0, "maximum": 1, "description": "In a table with a grain: the share of readings left out."},
+        "from_day": {"type": "integer", "minimum": 0, "description": "The table has rows only from this day of the history on."},
+        "until_day": {"type": "integer", "minimum": 0, "description": "The table has rows only before this day of the history."},
+        "log": {"type": "boolean", "description": "Rows are written in the order of their time, as a log is."},
+        "not_columns": {"type": "array", "items": {"type": "string"}, "description": "Columns a model writes out beside `*` of this table, which the table itself does not have (fit finds these)."},
+        "columns": {"type": "object", "additionalProperties": {"$ref": "#/$defs/column"}}
+      }
+    },
+    "column": {
+      "type": "object",
+      "required": ["gen"],
+      "properties": {
+        "gen": {
+          "description": "The generator. See https://mkebiclioglu.github.io/fauxflake/spec/#generators",
+          "enum": ["sequence", "hash_id", "fk", "link", "categorical", "row_of", "pool", "dist", "template", "time_offset",
+                   "event_time", "updated_at", "loaded_at", "lifecycle", "previous", "by", "constant", "valid_to", "sum",
+                   "total", "object", "array", "ip"]
+        },
+        "type": {"type": "string", "description": "The Snowflake type the column is created with, such as DECIMAL(12,2) or VARCHAR."},
+        "null_rate": {"type": "number", "minimum": 0, "maximum": 1, "description": "The share of rows with no value."},
+        "null_unless": {"type": "string", "description": "A rule about the row ({{OTHER}} is another column); the column is null where it does not hold."},
+        "empty_unless": {"type": "string", "description": "As null_unless, for an array: empty where the rule does not hold."},
+        "follows": {"type": "string", "description": "Another column: this one's value is the same wherever that one's is."},
+        "length": {"type": "integer", "minimum": 1, "description": "An id rewritten at this length, the same way in every column that holds it."},
+        "unique": {"type": "boolean", "description": "One value per row (a unique test covers it)."},
+        "values": {"description": "categorical: {value: weight}. array: the elements to draw from."},
+        "ref": {"type": "string", "description": "fk: the table (DB.SCHEMA.TABLE) whose key this column holds."},
+        "skew": {"type": "number", "minimum": 0, "description": "fk: above 1, a few parents get most of the rows."},
+        "spares": {"type": "string", "description": "fk: a flag column of the parent; the rows it marks are never referred to."},
+        "per_parent": {"type": "integer", "minimum": 1, "description": "fk: at most so many rows for one parent."},
+        "of": {"description": "sequence/hash_id: how many things a table of readings is about. by/previous: the column it goes by. sum: the columns added up. total: the column of the other table that is summed."},
+        "every": {"type": "integer", "minimum": 2, "description": "A boolean flag that marks one row in so many, always the same ones."},
+        "p": {"type": "array", "items": {"type": "number"}, "description": "dist and time_offset: cumulative probabilities from 0 to 1."},
+        "v": {"type": "array", "items": {"type": "number"}, "description": "dist: the value at each of p."},
+        "seconds": {"type": "array", "items": {"type": "number"}, "description": "time_offset: seconds after the row's event time, at each of p."},
+        "round": {"type": "integer", "description": "dist: decimal places."},
+        "exactly": {"type": "array", "items": {"type": "number"}, "description": "dist: numbers the SQL asks for by name; four rows in ten hold one of them."},
+        "template": {"type": "string", "description": "template: text with {n} (the row number), {hex} (12 hex digits), {org} (an organisation) and {0}, {1} (the parts)."},
+        "templates": {"type": "array", "items": {"type": "string"}, "description": "template: several shapes; each row takes one."},
+        "parts": {"type": "array", "items": {"$ref": "#/$defs/column"}, "description": "template: generators whose values fill {0}, {1}, ..."},
+        "named": {"type": "array", "description": "Values the models ask for by name: the first rows hold them."},
+        "begins_with": {"type": "string", "description": "template: a categorical column the text begins with."},
+        "size": {"type": "integer", "minimum": 1, "description": "pool: how many values the pool holds (200 by default)."},
+        "pool": {"type": "string", "description": "pool: its name; every column naming the same pool shares its values, so joins between them match."},
+        "numeric": {"type": "boolean", "description": "pool: numbers 1..size rather than text."},
+        "suffix": {"type": "string", "description": "pool: text after each value, such as @{org}.example.com."},
+        "dotted": {"type": "boolean", "description": "pool: values like 7.3.1."},
+        "epoch": {"type": "boolean", "description": "time_offset: seconds since 1970 instead of a timestamp."},
+        "scale": {"type": "integer", "description": "time_offset with epoch: 3 for milliseconds, 6 for micro-, 9 for nanoseconds."},
+        "format": {"type": "string", "description": "time_offset: text in this strftime format instead of a timestamp."},
+        "trunc": {"enum": ["hour", "day", "week", "month"], "description": "A time cut to the start of the hour (or day)."},
+        "initial": {"type": "string", "description": "lifecycle: the first state."},
+        "steps": {
+          "type": "array",
+          "description": "lifecycle: the states that follow, each with the probability it happens and the delay after the one before.",
+          "items": {"type": "object", "required": ["to"], "properties": {"to": {"type": "string"}, "p": {"type": "number"}, "delay": {"$ref": "#/$defs/distribution"}}}
+        },
+        "fields": {"type": "object", "description": "object: field name to generator. array of objects: field name to number or text."},
+        "keyed_by": {"type": "string"},
+        "cases": {"type": "object", "additionalProperties": {"$ref": "#/$defs/column"}, "description": "by: a generator for each value of the column it goes by."},
+        "else": {"$ref": "#/$defs/column", "description": "by: the generator for every other value."},
+        "value": {"description": "constant: the value."},
+        "rows": {"type": "string", "description": "total: the table whose rows are added up."},
+        "via": {"type": "string", "description": "total: the column of those rows that refers to the summed table."},
+        "cidr": {"type": "boolean", "description": "ip: ranges like 10.2.3.0/24."},
+        "group": {"description": "row_of: the columns of one group take their values from the same row."}
+      },
+      "allOf": [
+        {"if": {"properties": {"gen": {"const": "fk"}}}, "then": {"required": ["ref"]}},
+        {"if": {"properties": {"gen": {"const": "categorical"}}}, "then": {"anyOf": [{"required": ["values"]}, {"required": ["every"]}]}},
+        {"if": {"properties": {"gen": {"const": "dist"}}}, "then": {"required": ["p", "v"]}},
+        {"if": {"properties": {"gen": {"const": "time_offset"}}}, "then": {"required": ["p", "seconds"]}},
+        {"if": {"properties": {"gen": {"const": "template"}}}, "then": {"anyOf": [{"required": ["template"]}, {"required": ["templates"]}]}},
+        {"if": {"properties": {"gen": {"const": "lifecycle"}}}, "then": {"required": ["initial", "steps"]}},
+        {"if": {"properties": {"gen": {"const": "object"}}}, "then": {"required": ["fields"]}},
+        {"if": {"properties": {"gen": {"const": "by"}}}, "then": {"required": ["of", "else"]}},
+        {"if": {"properties": {"gen": {"const": "sum"}}}, "then": {"required": ["of"]}}
+      ]
+    }
+  }
+}

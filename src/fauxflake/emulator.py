@@ -824,6 +824,9 @@ def run_guarded(cursor, work, limit: float | None = None) -> None:  # noqa: ANN0
     from snowflake.connector.errors import ProgrammingError
 
     limit = float(os.environ.get("FAUXFLAKE_STATEMENT_TIMEOUT", "1800")) if limit is None else limit
+    if sys.platform == "emscripten":  # (in a browser, which has no threads: the statement runs where it is)
+        work()
+        return
     outcome: dict = {}
 
     def target() -> None:

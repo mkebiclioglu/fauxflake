@@ -617,7 +617,7 @@ MACROS = zoned.MACROS + [
           when length(s::varchar) % 2 = 0 and regexp_full_match(s::varchar, '[0-9A-Fa-f]*') then unhex(s::varchar) end""",
     f"create or replace macro {_NS}_sf_is_binary(v) as case when v is not null then false end",
     f"create or replace macro {_NS}_sf_as_binary(v) as case when v is not null then null::blob end",  # (no VARIANT here holds bytes)
-    f"create or replace macro {_NS}_sf_bitmap_position(bucket, bit) as (bucket - 1) * 32768 + bit + 1",
+    f"create or replace macro {_NS}_sf_bitmap_position(bucket, pos) as (bucket - 1) * 32768 + pos + 1",
     f"create or replace macro {_NS}_sf_try_validate_utf8(s) as s",
     f"create or replace macro {_NS}_sf_current_account_name() as 'FAUXFLAKE'",
     # the text behind the base64, as UTF-8; a VARIANT string is read without its JSON quotes

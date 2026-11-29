@@ -165,8 +165,20 @@ class DbtProject:
         self._local = output.get("host") == "127.0.0.1"
         self._databases_ready = False
         project = yaml.safe_load((self.dir / "dbt_project.yml").read_text())
-        self.profiles_dir = self.dir / ".fauxflake" / name
+        # a profile for each emulator: two fauxflake commands on one project at once (`dev` beside `build`) would
+        # otherwise point each other's dbt at the other's port, where it waits for good
+        self.profiles_dir = self.dir / ".fauxflake" / name / str(output.get("port") or output.get("account") or "default")
         self.profiles_dir.mkdir(parents=True, exist_ok=True)
+        import time
+
+        for old in self.profiles_dir.parent.iterdir():  # (what runs a day ago left)
+            try:
+                if old != self.profiles_dir and old.is_dir() and time.time() - old.stat().st_mtime > 86400:
+                    for f in old.iterdir():
+                        f.unlink()
+                    old.rmdir()
+            except OSError:
+                pass
         self.target_path = self.dir / "target" / name
         # projects that branch on `target.name` can pick the name: `dbt: {target: ci}` in the spec
         self.target = os.environ.get("FAUXFLAKE_TARGET") or "fauxflake"
@@ -329,6 +341,35 @@ class DbtProject:
                 node["compile_error"] = str(r.get("message") or "")
                 node["compiled_code"] = None
         return manifest
+
+    def select(self, selectors: list[str]) -> set[str]:
+        """The unique ids of the models, snapshots and seeds dbt's own `--select` picks."""
+        cmd = ["--no-version-check", "--quiet", "ls", "--select", *selectors,
+               "--resource-type", "model", "snapshot", "seed", "--output", "json", "--output-keys", "unique_id",
+               "--project-dir", str(self.dir), "--profiles-dir", str(self.profiles_dir), "--target", self.target,
+               "--target-path", str(self.target_path)]
+        os.environ.setdefault("DBT_SEND_ANONYMOUS_USAGE_STATS", "false")
+        if engine() == 1:
+            from dbt.cli.main import dbtRunner
+
+            result = dbtRunner().invoke(cmd)
+            lines = [str(line) for line in (result.result or [])]
+        else:
+            import subprocess
+            import sys
+
+            proc = subprocess.run([sys.executable, "-c", "from dbt.cli.main import cli; cli()", *_for_engine(cmd)],
+                                  capture_output=True, text=True, errors="replace", env=os.environ.copy(), check=False)
+            lines = proc.stdout.splitlines()
+        picked = set()
+        for line in lines:
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    picked.add(json.loads(line)["unique_id"])
+                except (ValueError, KeyError):
+                    pass
+        return picked
 
     def models(self) -> list[dict]:
         manifest = json.loads((self.target_path / "manifest.json").read_text())

@@ -1,11 +1,10 @@
 from datetime import datetime, timezone
-from pathlib import Path
 
 from click.testing import CliRunner
 
 from fauxflake.cli import main
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "minimal"
+from conftest import EXAMPLE  # noqa: E402
 
 
 def test_query_reads_a_kept_warehouse(tmp_path):
@@ -30,6 +29,17 @@ def test_query_reads_a_kept_warehouse(tmp_path):
     # any dbt command runs against the kept warehouse, without regenerating or rebuilding
     one = runner.invoke(main, ["dbt", *args, "--project-dir", str(EXAMPLE), "test", "-s", "fct_orders"])
     assert one.exit_code == 0 and "generated" not in one.output, one.output
+    # one model cut out with only what it reads, and run again from that alone
+    cut = runner.invoke(main, ["repro", "fct_orders", "--project-dir", str(EXAMPLE), "--db-path", str(tmp_path / "wh"),
+                               "--out", str(tmp_path / "cut")])
+    assert cut.exit_code == 0 and "ANALYTICS.CI.STG_ORDERS" in cut.output, cut.output
+    assert {p.name for p in (tmp_path / "cut" / "warehouse").glob("*.db")} == {"ANALYTICS.db"}
+    counted = tmp_path / "count.sql"
+    counted.write_text(f"select count(*) as n from ({(tmp_path / 'cut' / 'model.sql').read_text().rstrip().rstrip(';')})")
+    again = runner.invoke(main, ["query", "--db-path", str(tmp_path / "cut" / "warehouse"), "-f", str(counted)])
+    there = runner.invoke(main, ["query", *args, "select count(*) as n from fct_orders"])
+    assert again.exit_code == 0 and there.exit_code == 0, again.output
+    assert again.output.strip().splitlines()[-2] == there.output.strip().splitlines()[-2], (again.output, there.output)
     missing = runner.invoke(main, ["query", "--db-path", str(tmp_path / "nothing"), "select 1"])
     assert missing.exit_code != 0 and "no warehouse" in missing.output
 

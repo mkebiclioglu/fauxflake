@@ -1,14 +1,15 @@
 """dbt features real projects lean on: packages, seeds, snapshots, ephemeral models, source tests."""
 
 from datetime import datetime
-from pathlib import Path
 
 from fauxflake.dbt import DbtProject, emulator_output
 from fauxflake.generate import Warehouse
 from fauxflake.simulate import simulate
 from fauxflake.spec import Spec
 
-PROJECT = Path(__file__).parent / "projects" / "kitchen_sink"
+from conftest import fixture_project  # noqa: E402
+
+PROJECT = fixture_project("kitchen_sink")
 
 
 def test_dbt_utils_seeds_snapshots_and_ephemerals(emu):

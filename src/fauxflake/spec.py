@@ -196,7 +196,9 @@ class Spec:
 
     @classmethod
     def load(cls, path: str | Path) -> "Spec":
-        return cls.from_raw(yaml.safe_load(Path(path).read_text()), path)
+        from .specfile import SpecFiles
+
+        return cls.from_raw(SpecFiles(path).raw, path)
 
     @classmethod
     def from_raw(cls, raw: dict, path: str | Path) -> "Spec":

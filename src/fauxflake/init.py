@@ -27,7 +27,6 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import sqlglot
-import yaml
 from sqlglot import exp
 from sqlglot.optimizer.scope import traverse_scope
 
@@ -3436,9 +3435,11 @@ def analyse(manifest: dict, database: str) -> Analysis:
     return analysis
 
 
-HEADER = """# Written by `fauxflake init` from the dbt project. Keys, relationships and categories come
+HEADER = """# yaml-language-server: $schema=https://mkebiclioglu.github.io/fauxflake/schema/fauxflake.schema.json
+# Written by `fauxflake init` from the dbt project. Keys, relationships and categories come
 # from your tests; columns and types from how models use each source. Volumes, lateness and
 # distributions are placeholders: run `fauxflake profile` to measure them, or edit by hand.
+# Every key is explained at https://mkebiclioglu.github.io/fauxflake/spec/ (`fauxflake sample TABLE` shows rows).
 """
 
 
@@ -3737,7 +3738,8 @@ def seeded_sources(project, manifest: dict, emu) -> set[str]:  # noqa: ANN001
     return made
 
 
-def write_spec(project, path: Path, database: str, emu=None, fit: bool = True, log=print) -> list[str]:  # noqa: ANN001
+def write_spec(project, path: Path, database: str, emu=None, fit: bool = True, log=print,  # noqa: ANN001
+               select: list[str] | None = None, split: bool = False) -> list[str]:
     """`project` is a DbtProject pointed at a running emulator. With `fit`, the first spec is then
     tried out: models are run and the project is built, and what the failures teach goes into the spec."""
     env = provide_env(project)
@@ -3769,20 +3771,28 @@ def write_spec(project, path: Path, database: str, emu=None, fit: bool = True, l
         notes.append(f"the project reads the account ({', '.join(f'SHOW {k.upper()}' for k in shown)}): a fresh one has only "
                      "the session's warehouse, LOCAL. List yours under `account:` in the spec (`fauxflake parity` reads "
                      "Snowflake's own)")
-    path.write_text(HEADER + yaml.safe_dump(spec, sort_keys=False, default_flow_style=None, width=110))
+    from . import specfile
+
+    for old in specfile.nested(path):  # (what an earlier `init` wrote: this one replaces the whole spec)
+        old.unlink()
+    path.write_text(HEADER + specfile.dump(spec))
+    if split:
+        specfile.SpecFiles(path).write(homes=_homes(project, path, manifest))
     if fit and emu is not None:
-        notes += _fit(project, path, database, emu, manifest, analysis, log)
+        notes += _fit(project, path, database, emu, manifest, analysis, log, select)
     elif stubs:
         notes.insert(0, _stub_note(stubs))
     return notes
 
 
-def update_spec(project, path: Path, database: str, emu, log=print) -> list[str]:  # noqa: ANN001
+def update_spec(project, path: Path, database: str, emu, log=print, select: list[str] | None = None,  # noqa: ANN001
+                split: bool = False) -> list[str]:
     """Bring an existing spec up to date with the project, keeping everything already in it:
     sources and columns the models have started to read are added, then the spec is fitted again."""
-    text = path.read_text()
-    header = "".join(line + "\n" for line in text.splitlines() if line.startswith("#"))
-    spec = yaml.safe_load(text)
+    from . import specfile
+
+    files = specfile.SpecFiles(path)
+    header, spec = files.header, files.raw
     provide_env(project)
     manifest = project.compile()
     seeded_sources(project, manifest, emu)  # as `init` does: the seeds' hooks (and the run's own) create what they create
@@ -3809,12 +3819,12 @@ def update_spec(project, path: Path, database: str, emu, log=print) -> list[str]
     stubs = {k: v for k, v in udf_stubs(unknown_functions(manifest, emu)).items() if k not in known}
     if stubs:
         spec["udfs"] = {**known, **stubs}
-    path.write_text(header + yaml.safe_dump(spec, sort_keys=False, default_flow_style=None, width=110))
+    files.write(spec, header, _homes(project, path, manifest) if split or files.split else None)
     notes = [f"added from the project's SQL: {', '.join(added[:12])}{' ...' if len(added) > 12 else ''}."] if added else []
     if rekeyed:
         notes.append(f"a table's own id had become a reference to another; keyed by it again, as the project's SQL says: {', '.join(rekeyed[:12])}"
                      f"{' ...' if len(rekeyed) > 12 else ''}.")
-    return notes + _fit(project, path, database, emu, manifest, analysis, log)
+    return notes + _fit(project, path, database, emu, manifest, analysis, log, select)
 
 
 def rekey(tables: dict, analysis: Analysis) -> list[str]:
@@ -3858,12 +3868,37 @@ def _stub_note(stubs) -> str:  # noqa: ANN001
             "replace it with DuckDB SQL that does the same job.")
 
 
-def _fit(project, path: Path, database: str, emu, manifest: dict, analysis: Analysis, log) -> list[str]:  # noqa: ANN001
+def _homes(project, path: Path, manifest: dict) -> dict[str, Path]:  # noqa: ANN001, ARG001
+    """Where each source's tables go in a spec kept in a folder: a file to each dbt source."""
+    from . import specfile
+
+    return specfile.homes(manifest, path)
+
+
+class SelectsNothing(ValueError):
+    """`--select` chose nothing to fit."""
+
+
+def _fit(project, path: Path, database: str, emu, manifest: dict, analysis: Analysis, log,  # noqa: ANN001
+         select: list[str] | None = None) -> list[str]:
     from . import objects
     from .fit import Fitter
 
-    fitter = Fitter(emu, path, log, bounds=analysis.bounds)
+    fitter = Fitter(emu, path, log, bounds=analysis.bounds, homes=_homes(project, path, manifest))
     models = [n for n in manifest["nodes"].values() if n["resource_type"] == "model"]
+    if select:
+        picked = project.select(select)
+        if not picked:
+            raise SelectsNothing(f"--select {' '.join(select)} selects no model, snapshot or seed")
+        stack = list(picked)  # and everything they read, so that each has its inputs
+        while stack:
+            for parent in (manifest["nodes"].get(stack.pop()) or {}).get("depends_on", {}).get("nodes", []):
+                if parent in manifest["nodes"] and parent not in picked:
+                    picked.add(parent)
+                    stack.append(parent)
+        fitter.set_scope(manifest, picked)
+        models = [n for n in models if n["unique_id"] in picked]
+        log(f"--select: {len(picked)} node(s) with what they read, {len(fitter.scope_tables)} source table(s) generated")
     log(f"trying the spec out on {len(models)} models")
     fitter.generate()
     project.invoke(["seed"], silent=True)
@@ -3876,7 +3911,8 @@ def _fit(project, path: Path, database: str, emu, manifest: dict, analysis: Anal
         # compile differently, or only at all, once the relations they look at exist: they do now
         before, known = len(failures), len(fitter.learned)
         manifest = project.compile()
-        models = [n for n in manifest["nodes"].values() if n["resource_type"] == "model"]
+        models = [n for n in manifest["nodes"].values() if n["resource_type"] == "model"
+                  and n["unique_id"] in (getattr(fitter, "scope", None) or {n["unique_id"]})]
         failures = fitter.learn_from_models(manifest, database)
         if len(failures) > before * 0.9 and (len(fitter.learned) == known or before - len(failures) < 3):
             break  # compiling again changes little now: the build takes it from here

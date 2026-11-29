@@ -32,7 +32,7 @@ geo = ["h3>=4"]
 fauxflake = "fauxflake.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "snowflake-snowpark-python>=1.20", "pandas>=2", "h3>=4"]
+dev = ["pytest>=8", "pytest-xdist>=3.6", "jsonschema>=4.23", "snowflake-snowpark-python>=1.20", "pandas>=2", "h3>=4"]
 
 [build-system]
 requires = ["hatchling"]
@@ -43,6 +43,8 @@ packages = ["src/fauxflake"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# four workers, each building its own copy of the projects kept in the repository (see tests/conftest.py)
+addopts = "-n 4"
 filterwarnings = ["ignore"]
 
 [tool.hatch.build.targets.wheel.force-include]
