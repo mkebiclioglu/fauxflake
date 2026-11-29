@@ -120,18 +120,48 @@ _NUMBER_OF = (exp.Sum, exp.Avg, exp.Max, exp.Min, exp.Abs, exp.Round, exp.Floor,
 
 def _entry(entry: dict, fields: dict, i: int) -> dict:
     """One entry of a list written out whole, with the fields the reading knows its entries have (`[].time_frame`:
-    one of the values the SQL names, each in its turn; a text of its own otherwise)."""
-    for path, gen in sorted(fields.items()):
-        name = path[3:] if path.startswith("[].") else ""
-        if not re.fullmatch(r"\w+", name) or name in entry or f"{path}[]" in fields:
+    one of the values the SQL names, each in its turn; a text of its own otherwise). A field with fields under it
+    is an object (`[].options.event`), one with elements an array (`[].tags[]`), and one the SQL parses as JSON
+    (`[].events~json[].name`) the JSON text of what is under it."""
+    leaf = object()
+    tree: dict = {}
+    for path, gen in fields.items():
+        if not path.startswith("[]."):
             continue
+        node = tree
+        for piece in [p for part in path[3:].split(".") for p in re.findall(r"~\w+|\[\]|[^~\[]+", part)]:
+            node = node.setdefault(piece, {})
+        node[leaf] = gen
+
+    def made(name: str, gen: dict):  # noqa: ANN202
         if gen.get("gen") == "categorical" and gen.get("values"):
             values = list(gen["values"])
-            entry[name] = values[zlib.crc32(f"{name}:{i}".encode()) % len(values)]
-        elif gen.get("gen") == "template" and gen.get("template") and not gen.get("templates"):
-            entry[name] = str(gen["template"]).replace("{hex}", f"{zlib.crc32(f'{name}:{i}'.encode()):08x}").replace("{n}", str(i + 1))
-        elif gen.get("gen") == "dist":
-            entry[name] = i + 1
+            return values[zlib.crc32(f"{name}:{i}".encode()) % len(values)]
+        if gen.get("gen") == "template" and gen.get("template") and not gen.get("templates"):
+            return str(gen["template"]).replace("{hex}", f"{zlib.crc32(f'{name}:{i}'.encode()):08x}").replace("{n}", str(i + 1))
+        if gen.get("gen") == "dist":
+            return i + 1
+        return None
+
+    def value(name: str, node: dict):  # noqa: ANN202
+        if "~json" in node:
+            inner = value(name, node["~json"])
+            return None if inner is None else json.dumps(inner)
+        if "[]" in node:
+            inner = value(name, node["[]"])
+            return None if inner is None else [inner]
+        named = {key: value(key, under) for key, under in node.items() if key is not leaf and not key.startswith("~")}
+        named = {key: v for key, v in named.items() if v is not None}
+        if named:
+            return named
+        return made(name, node[leaf]) if leaf in node else None
+
+    for name, node in sorted(tree.items()):
+        if name in entry or not re.fullmatch(r"\w+", name):
+            continue
+        given = value(name, node)
+        if given is not None:
+            entry[name] = given
     return entry
 
 
@@ -2773,6 +2803,40 @@ class Fitter:
             self.dirty = True
         return changed
 
+    def made_up_text_in_a_written_document(self, sql_key: str, message: str) -> bool:
+        """A list written out whole (a YAML file of definitions, loaded as one document) whose entries were written
+        before the reading said what one of their fields holds: `PARSE_JSON(data_by_row['events'])` of
+        `events_847b5431` (`Error parsing JSON: unknown keyword "events_847b5431"`). Those entries are written again
+        from what the reading now knows of them: JSON text of a list, an object, a list."""
+        m = re.search(r'(?:Error parsing JSON: unknown keyword|Failed to cast variant value) "(?P<name>[a-z][a-z0-9_]*)_[0-9a-f]{8}"', message)
+        if not m:
+            return False
+        name, changed = m.group("name"), False
+        made_up = re.compile(rf"{re.escape(name)}_[0-9a-f]{{8}}")
+        for table in self.sources_of(sql_key):
+            for column, gen in (self.tables[table].get("columns") or {}).items():
+                shape = gen.get("of") if gen.get("gen") == "constant" and isinstance(gen.get("value"), str) else None
+                if not shape or not any(p.startswith((f"[].{name}~", f"[].{name}.", f"[].{name}[")) for p in shape):
+                    continue
+                try:
+                    held = json.loads(gen["value"])
+                except ValueError:
+                    continue
+                redone = 0
+                for i, entry in enumerate(held if isinstance(held, list) else []):
+                    if isinstance(entry, dict) and isinstance(entry.get(name), str) and made_up.fullmatch(entry[name]):
+                        del entry[name]
+                        _entry(entry, shape, i)
+                        redone += 1
+                if redone:
+                    gen["value"] = json.dumps(held)
+                    self.retyped.add(table)
+                    self.learned.append(f"{table}.{column}: {redone} entries written before {name} was known to hold more than "
+                                        "text; written again.")
+                    changed = True
+        self.dirty |= changed
+        return changed
+
     def text_to_a_time_function(self, sql_key: str, message: str) -> bool:
         """`Function DATE_TRUNC does not support VARCHAR argument type`: Snowflake refuses text given to DATE_TRUNC,
         EXTRACT, DATE_PART or LAST_DAY when it compiles, and the message names no column. Every column the model gives
@@ -3159,7 +3223,8 @@ class Fitter:
         if self.text_to_a_time_function(sql_key, message) or self.made_up_text_parsed(sql_key, message) \
                 or self.hash_beside_numbers_in_a_union(sql_key, message) or self.time_added_as_an_amount(sql_key, message) \
                 or self.parsed_as_url(sql_key, message) or self.hash_beside_a_column_in_a_coalesce(sql_key, message) \
-                or self.hash_cast_to_a_number(sql_key, message) or self.made_up_text_read_as_a_document(sql_key, message) or self.divided_by_zero(sql_key, message):
+                or self.hash_cast_to_a_number(sql_key, message) or self.made_up_text_read_as_a_document(sql_key, message) \
+                or self.made_up_text_in_a_written_document(sql_key, message) or self.divided_by_zero(sql_key, message):
             return True
         if self.udf_input(sql_key, message) or self.pivot_values(sql_key, message) or self.pivoted_upstream(sql_key, message) \
                 or self.missing_column(sql_key, message) or self.missing_relation(sql_key, message) \

@@ -768,3 +768,15 @@ def test_two_sessions_answering_at_once_each_describe_their_own_columns():
         for t in threads:
             t.join()
     assert not errors and not wrong
+
+
+def test_the_columns_a_pivot_makes_are_read_through_a_star_over_it(emu):
+    # GitLab's rpt_gtm_pivoted_targets ("'Net ARR'") and wk_ci_cd_metrics_monthly (`as p (..., umau, ...)`)
+    emu.ensure_database("ANALYTICS", "CI")
+    cur = emu._fs.connect(database="ANALYTICS", schema="CI").cursor()
+    cur.execute("create or replace table kpis as select 1 as d, 5 as v, 'Net ARR' as kpi union all select 1, 7, 'umau'")
+    cur.execute("""select d, "'Net ARR'" as net from (select * from kpis pivot (sum(v) for kpi in ('Net ARR', 'umau')) as pvt)""")
+    assert cur.fetchall() == [(1, 5)]
+    cur.execute("""with b as (select * from kpis pivot (sum(v) for kpi in ('Net ARR', 'umau')) as p (d, net, umau))
+                   select d, zeroifnull(umau) as umau from b""")
+    assert cur.fetchall() == [(1, 7)]

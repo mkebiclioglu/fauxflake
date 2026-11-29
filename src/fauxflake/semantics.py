@@ -3911,6 +3911,8 @@ def misnamed_column(transformed: exp.Expression, conn, probe: bool = True) -> st
                 for alias, (_n, src) in sc.selected_sources.items():
                     if wanted and alias.upper() != wanted:
                         continue
+                    if isinstance(_n, exp.Expression) and _n.args.get("pivots"):
+                        return None  # (a PIVOT or UNPIVOT makes columns of its own: not told here)
                     more = known(src)
                     if more is None:
                         return None

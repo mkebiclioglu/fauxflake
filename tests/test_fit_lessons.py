@@ -825,7 +825,30 @@ def test_entries_written_into_a_document_have_the_fields_the_reading_knows():
     entries = [_entry({"key_path": f"counts.metric_{i}", "is_gmau": True}, fields, i) for i in range(40)]
     assert {e["time_frame"] for e in entries} == {"28d", "7d", "all"}
     assert entries[0]["key_path"] == "counts.metric_0" and entries[0]["description"].startswith("description_")
-    assert "tags" not in entries[0] and "options.event" not in entries[0]
+    assert entries[0]["tags"][0].startswith("tags_") and entries[0]["options"]["event"].startswith("event_")
+
+
+def test_entries_written_before_a_field_was_known_to_hold_json_are_written_again():
+    # GitLab's usage_ping_metrics: `PARSE_JSON(data_by_row['events'])` of an entry written while `events` was text
+    import json
+
+    from fauxflake.fit import _entry
+
+    shape = {"[]": {"gen": "dist", "p": [0, 1], "v": [1, 9]}, "[].key_path": {"gen": "template", "template": "key_path_{hex}"},
+             "[].events": {"gen": "template", "template": "events_{hex}"},
+             "[].events~json[].name": {"gen": "template", "template": "name_{hex}"},
+             "[].options.events~json[]": {"gen": "template", "template": "events_{hex}"}}
+    held = [{"key_path": "counts.a", "events": "events_847b5431"}, {"key_path": "counts.b", "events": "events_0000beef"}]
+    tables = {"RAW.YAML.METRICS": {"columns": {"JSONTEXT": {"gen": "constant", "value": json.dumps(held), "of": shape}}}}
+    f = fitter(tables=tables)
+    f.sources_of = lambda uid: ["RAW.YAML.METRICS"]
+    assert f.made_up_text_in_a_written_document("model.p.m", 'Error parsing JSON: unknown keyword "events_847b5431", pos 16')
+    entries = json.loads(tables["RAW.YAML.METRICS"]["columns"]["JSONTEXT"]["value"])
+    assert [e["key_path"] for e in entries] == ["counts.a", "counts.b"]
+    assert json.loads(entries[0]["events"])[0]["name"].startswith("name_")
+    assert json.loads(entries[1]["options"]["events"])[0].startswith("events_")
+    assert not f.made_up_text_in_a_written_document("model.p.m", 'Error parsing JSON: unknown keyword "events_847b5431", pos 16')
+    assert _entry({}, shape, 0)["events"] == entries[0]["events"]  # (as a new entry is written)
 
 
 def test_an_empty_join_gives_the_made_up_side_the_values_of_the_other():
