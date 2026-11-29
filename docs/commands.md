@@ -141,8 +141,16 @@ Each day brings that day's rows plus the late tail of earlier days. After the la
 compared with a full refresh and every snapshot is checked for one current row per key. Tests are left out of the
 steps (a test about production data would end the run before anything is compared; `build` runs them), and with a
 selection (`simulate --days 14 -s fct_events+`) only the source tables it reads are generated, which on a project of
-hundreds of sources is most of each step. The steps are only as late as the spec's `lateness` says: `simulate` warns
-while it is still the placeholder `init` wrote. Tasks that are resumed and
+hundreds of sources is most of each step; only the incremental models the selection picks are compared. The steps
+are only as late as the spec's `lateness` says: `simulate` warns while it is still the placeholder `init` wrote, and a
+source a scheduled loader fills should have `every` ([Late rows](spec.md#late-rows)), or the drift comes out larger
+than production's. `--hours 6-22` runs dbt only in those hours of the day, as a schedule that leaves the night out
+does. Each step says how many statements dbt sent: a macro that loops over periods sends many, and
+`FAUXFLAKE_EMULATOR_TIMING=0.2` prints each one that takes longer than that, with where its time went.
+
+The incremental results are kept aside before the full refresh, and the refresh is compared wherever dbt builds it, so
+a project whose models go to schemas of their own (a `generate_schema_name` that ignores the target) is compared as
+it should be. Tasks that are resumed and
 have a schedule run at every step. Every dbt test can pass while an incremental model is wrong; this is the check that
 finds it.
 

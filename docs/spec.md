@@ -80,6 +80,22 @@ AMOUNT: {gen: dist, p: [0, 0.5, 0.95, 1], v: [1, 40, 250, 2000]}
 reads: the smallest amount is 1, half are below 40, 95% below 250, and the largest is 2,000. Two points make a uniform
 range (`p: [0, 1], v: [18, 90]`). `fauxflake profile` measures these points from production.
 
+## Late rows
+
+`lateness` gives the delay between a row's event and its load as quantiles. By itself, each row draws its own delay, so
+a row can land after rows that happened later. Most loaders do not deliver that way: they run on a schedule and take
+everything that has happened up to a point, so rows land in the order of their time. `every` says so:
+
+```yaml
+lateness: {every: 3600, p: [0, 0.5, 0.99, 1], seconds: [60, 2880, 28800, 36000]}
+```
+
+reads: a loader runs every hour, and each run takes every row older than its own lag, drawn from the quantiles (half of
+the runs lag 48 minutes or less, one in a hundred eight hours). A run never takes less than the one before, so the rows
+land in order, in batches, on the hour. An incremental model whose watermark is the event time then loses what the
+batches leave behind, which is far less than what independent delays would make it lose; use `every` for any source
+that a scheduled loader fills. `fauxflake profile` measures the quantiles.
+
 ## Top-level keys
 
 | key | meaning |
@@ -102,7 +118,7 @@ range (`p: [0, 1], v: [18, 90]`). `fauxflake profile` measures these points from
 | key | meaning |
 | --- | --- |
 | `volume` | `rows_per_day`; optionally `weekly` (seven factors, Monday first), `growth_per_year` (0.3 is 30%), `noise` (day-to-day variation) |
-| `lateness` | how long after its event a row is loaded: `{p: [...], seconds: [...]}` |
+| `lateness` | how long after its event a row is loaded: `{p: [...], seconds: [...]}`, a delay for each row; with `every`, rows land in order, a batch at a time (see [Late rows](#late-rows)) |
 | `duplicate_rate` | the share of rows loaded twice |
 | `mode: upsert` | the table holds the latest version of each key, not every version (a replicated table, not a change log) |
 | `grain` | a table of readings: one row a day (or an hour) for each combination of these columns; see [Readings](#tables-of-readings) |

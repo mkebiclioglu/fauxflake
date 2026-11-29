@@ -737,3 +737,43 @@ tables:
     assert [c for c, _ in columns] == ["ID", "SIZE", "SEEN_AT"] and columns[2][1].startswith("TIMESTAMP")
     with pytest.raises(Exception):  # (`fit` learns from the error itself)
         Warehouse(emu, spec, 1.0, keep_going=False).advance_to(datetime(2025, 1, 5))
+
+
+BATCHED = """
+seed: 3
+start: '2025-01-01'
+tables:
+  RAW.LOGS.LINES:
+    volume: {rows_per_day: 2000}
+    lateness: {every: 3600, p: [0, 0.5, 0.99, 1], seconds: [60, 2880, 28800, 36000]}
+    columns:
+      LINE_ID: {gen: sequence}
+      SENT_AT: {gen: event_time}
+      _LOADED_AT: {gen: loaded_at}
+"""
+
+
+def test_rows_that_land_in_batches_land_in_order_on_the_loaders_runs():
+    import yaml
+
+    from fauxflake.spec import Spec
+
+    # a loader that runs every hour and takes what is older than that run's lag: real loaders deliver in order, so a
+    # watermark on the event time loses only what the batches leave behind, not each row on its own
+    spec = Spec.from_raw(yaml.safe_load(BATCHED), ".")
+    end = datetime(2025, 1, 10)
+    with serve() as a, serve() as b:
+        Warehouse(a, spec, 1.0).advance_to(end)
+        stepped = Warehouse(b, spec, 1.0)
+        stepped.advance_to(end - timedelta(days=3))
+        for hours in (5, 24, 19, 24):
+            stepped.advance_to(stepped.now + timedelta(hours=hours))
+        assert checksum(a, "RAW.LOGS.LINES") == checksum(b, "RAW.LOGS.LINES")
+        cur = a.cursor()
+        on_the_hour, batches, behind = cur.execute("""
+            select count_if(minute(_loaded_at) = 0 and second(_loaded_at) = 0) = count(*), count(distinct _loaded_at),
+                   (select count(*) from (select sent_at, max(sent_at) over (order by _loaded_at rows between unbounded
+                    preceding and 1 preceding) as before, _loaded_at, lag(_loaded_at) over (order by _loaded_at) as prev
+                    from raw.logs.lines) where before > sent_at and prev < _loaded_at)
+            from raw.logs.lines""").fetchone()
+        assert on_the_hour and 100 < batches < 9 * 24 and behind == 0

@@ -32,6 +32,9 @@ production, and three of them decide whether a test of incremental logic means a
 1. **Lateness**: how long after its event a row lands. `init` writes a placeholder (half within 30 s, the last within a
    day), and `simulate` warns while it is there. Real numbers come from `fauxflake profile --connection <name>`
    (aggregates only), or the user states quantiles: `lateness: {p: [0, 0.5, 0.99, 1], seconds: [5, 2880, 28800, 172800]}`.
+   A source filled by a scheduled loader lands in order, a batch at a time: add `every: <seconds between loads>`.
+   Without it, each row is late on its own and the drift `simulate` reports comes out much larger than production's.
+   Ask how often dbt runs in production too: `simulate --step-hours 3 --hours 6-22` follows such a schedule.
 2. **Which column is the load time** (`gen: loaded_at`) and which the event time (`gen: event_time`). An incremental
    model's watermark is checked against these. `init` guesses from names (`_LOADED_AT`, `_EXTRACTED_AT`, `INGESTED_AT`
    ...); confirm them with the user, and run `fauxflake sample TABLE` to see the generated rows.

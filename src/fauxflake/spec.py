@@ -81,7 +81,8 @@ class Table:
 
     def horizon_days(self, scenario=None) -> int:
         """How far back a row's event day can be and still produce a new arrival today."""
-        seconds = max(self.lateness["seconds"]) + 700  # + redelivery delay of duplicates
+        # (+ a loader's wait for its next run, for rows that land in batches, and the redelivery delay of duplicates)
+        seconds = max(self.lateness["seconds"]) + float(self.lateness.get("every") or 0) + 700
         if scenario:
             seconds = seconds * max(1.0, scenario.lateness_factor) + scenario.outage_hours * 3600
         for step in (self.lifecycle or {}).get("steps", []):

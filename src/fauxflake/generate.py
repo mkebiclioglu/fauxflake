@@ -736,6 +736,7 @@ class TableSQL:
         ts = "case k.k " + " ".join(f"when {i} then {x}" for i, x in enumerate(times)) + " end"
 
         late = piecewise(self.u("late", "k"), t.lateness["p"], t.lateness["seconds"])
+        batched = bool(t.lateness.get("every")) and not t.raw.get("log")
         if t.raw.get("log"):
             # a log arrives in the order it was written: what has not been loaded yet is its end, never a row in the
             # middle (a block missing from a chain)
@@ -775,7 +776,8 @@ with b as (
 e as (select *, day::timestamp + {ms(second_of_day)} as _ev from b),
 s as (select *{''.join(reached)} from e),
 v as (select s.*, k.k, {ts} as _ts from s cross join range({len(steps) + 1}) k(k) where {' or '.join(where)}),
-l as (select *, _ts + {ms(late)} as _l0 from v),
+l as ({f"select v.*, coalesce(rr.r, timestamp '9999-01-01') as _l0 from v asof left join runs_{t.ident} rr on v._ts <= rr.w"
+       if batched else f"select *, _ts + {ms(late)} as _l0 from v"}),
 d as (
   select l.*, {arrived} as _loaded
   from l cross join range(2) dup(d)
@@ -839,7 +841,29 @@ class Warehouse:
                 self.cur.execute(f"insert into cal_{t.ident} select unnest(?::date[]), unnest(?::bigint[]), unnest(?::bigint[])",
                                  [[c[0] for c in cal], [c[1] for c in cal], [c[2] for c in cal]])
             cals[t.name] = cal
+            if t.lateness.get("every"):
+                self._runs(t, until)
         return cals
+
+    def _runs(self, t: Table, until: datetime) -> None:
+        """`lateness: {every: 3600, p: [...], seconds: [...]}`: a loader that runs every hour and, each time, takes every
+        row older than that run's lag (drawn from the quantiles). What it has taken never goes back: the cutoff only
+        moves forward, so rows land in the order of their time, a batch at a time, as most loaders deliver them."""
+        every = float(t.lateness["every"])
+        first = datetime.combine(self.spec.start, datetime.min.time()) - timedelta(days=1)
+        last = until + timedelta(seconds=max(t.lateness["seconds"]) + 2 * every + 86400)
+        j0, j1 = math.floor((first - datetime(1970, 1, 1)).total_seconds() / every), \
+            math.ceil((last - datetime(1970, 1, 1)).total_seconds() / every) + 1
+        draw = f"((hash(hash(j, {lit(f'{self.spec.seed}:{t.name}:run')})) >> 11)::double / 9007199254740992.0)"
+        lag = piecewise(draw, t.lateness["p"], t.lateness["seconds"])
+        if self.scenario and self.scenario.lateness_factor != 1.0:
+            lag = (f"{lag} * (case when r::date between date '{self.scenario.start}' and date '{self.scenario.end}' "
+                   f"then {self.scenario.lateness_factor!r} else 1.0 end)")
+        self.cur.execute(f"""
+            create or replace temp table runs_{t.ident} as
+            with r as (select j, timestamp '1970-01-01' + to_milliseconds((j * {every!r} * 1000)::bigint) as r from range({j0}, {j1}) t(j)),
+            w as (select j, r, r - {ms(lag)} as w0 from r)
+            select j, r, max(w0) over (order by j rows between unbounded preceding and current row) as w from w""")
 
     def _empty(self, t: Table) -> None:
         """A table its spec could not generate, empty, with the columns and types the spec gives it."""
