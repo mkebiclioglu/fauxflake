@@ -138,7 +138,11 @@ DRIFT fct_daily_events    incremental=296 rebuilt=296 only_incremental=60 only_r
 ```
 
 Each day brings that day's rows plus the late tail of earlier days. After the last run every incremental model is
-compared with a full refresh and every snapshot is checked for one current row per key. Tasks that are resumed and
+compared with a full refresh and every snapshot is checked for one current row per key. Tests are left out of the
+steps (a test about production data would end the run before anything is compared; `build` runs them), and with a
+selection (`simulate --days 14 -s fct_events+`) only the source tables it reads are generated, which on a project of
+hundreds of sources is most of each step. The steps are only as late as the spec's `lateness` says: `simulate` warns
+while it is still the placeholder `init` wrote. Tasks that are resumed and
 have a schedule run at every step. Every dbt test can pass while an incremental model is wrong; this is the check that
 finds it.
 

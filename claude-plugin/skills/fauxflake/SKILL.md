@@ -65,5 +65,5 @@ while the data went wrong. Report which rows differ (`only_incremental`, `only_r
 
 Cost, query plans and warehouse sizing cannot be learned from DuckDB. `HASH()` values differ. Where Snowflake leaves an
 order undefined (ties, `LISTAGG` without `ORDER BY`) the engines may pick differently. Cortex functions are not
-emulated. Timestamps are held to the microsecond. Every dbt command parses the whole project, so a project of
-thousands of models takes a while per step. `simulate --step-hours 24` takes fewer steps.
+emulated. Timestamps are held to the microsecond. A selection (`simulate -s model+`) generates only the
+source tables it reads at each step; `--step-hours 24` takes fewer steps.

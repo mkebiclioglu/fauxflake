@@ -24,3 +24,9 @@ def test_a_model_that_failed_is_left_to_dbt_s_own_words(tmp_path, capsys):
     path = _results(tmp_path, [("model.p.a", "error"), ("test.p.t.1", "fail"), ("model.p.b", "skipped")])
     _why_skipped(path, "fauxflake.yml")
     assert capsys.readouterr().err == ""
+
+
+def test_a_test_that_errors_is_not_taken_for_a_fact_about_the_data(tmp_path, capsys):
+    path = _results(tmp_path, [("model.p.a", "success"), ("test.p.relationships_a_b.1", "error"), ("test.p.t.2", "fail")])
+    _why_skipped(path, "fauxflake.yml")
+    assert capsys.readouterr().err == ""

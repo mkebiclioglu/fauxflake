@@ -347,6 +347,25 @@ def _fq(relation_name: str) -> str:
     return ".".join(part.strip('"').upper() for part in relation_name.split("."))
 
 
+def tables_read(manifest: dict, picked: set[str], tables: dict) -> set[str]:
+    """The spec's tables the nodes `picked` read: through source(), by a written-out name, and the tables those refer to
+    (a reference is drawn from its parent's keys)."""
+    nodes, sources = manifest["nodes"], manifest.get("sources", {})
+    named = {_fq(f'{n["database"]}.{n["schema"]}.{n.get("identifier") or n["name"]}')
+             for uid, n in sources.items() if any(uid in nodes[p]["depends_on"]["nodes"] for p in picked if p in nodes)}
+    code = " ".join((nodes[uid].get("compiled_code") or nodes[uid].get("raw_code") or "").upper().replace('"', "")
+                    for uid in picked if uid in nodes)
+    named |= {fq for fq in tables if fq in code or fq.split(".", 1)[1] in code}
+    stack = list(named)
+    while stack:  # (`ref:` of a reference, `of:`/`rows:` of a total: any table a table's spec names)
+        text = json.dumps(tables.get(stack.pop()) or {}, default=str).upper()
+        for other in tables:
+            if other not in named and re.search(rf'"{re.escape(other)}(\.[^"]+)?"', text):
+                named.add(other)
+                stack.append(other)
+    return named & set(tables)
+
+
 class Fitter:
     def __init__(self, emu, spec_path: Path, log: Log = print, bounds: dict | None = None,  # noqa: ANN001
                  homes: dict[str, Path] | None = None) -> None:
@@ -390,24 +409,10 @@ class Fitter:
     def set_scope(self, manifest: dict, picked: set[str]) -> None:
         """Fit only the nodes `picked` (what `--select` chose, with everything they read): only the source tables
         they read are generated, and each build builds only them."""
-        nodes, sources = manifest["nodes"], manifest.get("sources", {})
+        nodes = manifest["nodes"]
         self.scope = set(picked)
         self.scope_names = sorted({nodes[uid]["name"] for uid in picked if uid in nodes})
-        named = {_fq(f'{n["database"]}.{n["schema"]}.{n.get("identifier") or n["name"]}')
-                 for uid, n in sources.items() if any(uid in nodes[p]["depends_on"]["nodes"] for p in picked if p in nodes)}
-        # (and a table a model reads by its written-out name, not through source())
-        code = " ".join((nodes[uid].get("compiled_code") or nodes[uid].get("raw_code") or "").upper().replace('"', "")
-                        for uid in picked if uid in nodes)
-        named |= {fq for fq in self.tables if fq in code or fq.split(".", 1)[1] in code}
-        # the tables those refer to: a reference is drawn from its parent's keys
-        stack = list(named)
-        while stack:
-            text = json.dumps(self.tables.get(stack.pop()) or {}, default=str)
-            for ref in {m.upper() for m in re.findall(r'"ref": "([^"]+)"', text)}:
-                if ref in self.tables and ref not in named:
-                    named.add(ref)
-                    stack.append(ref)
-        self.scope_tables = named & set(self.tables)
+        self.scope_tables = tables_read(manifest, picked, self.tables)
 
     def _within_scope(self, selected: list[str]) -> list[str]:
         """What a build round selects, kept to the nodes `--select` chose."""

@@ -102,12 +102,13 @@ def build(spec_path, project_dir, scale, history, db_path, keep, dbt_args):
         emu = stack.enter_context(serve(db_path=db_path))
         t0 = time.time()
         wh = Warehouse(emu, spec, scale)
+        project = DbtProject(project_dir, emulator_output(emu.port, spec.dbt.get("database", "ANALYTICS")))
+        wh.only = _selected_tables(project, spec, dbt_args)
         counts = wh.advance_to(_start(spec, history))
         click.echo(f"generated {sum(counts.values()):,} rows in {time.time() - t0:.1f}s")
         expected = spec.dbt.get("expected_failures") or []
         if expected:
             click.echo(f"leaving out {len(expected)} test(s) listed under dbt.expected_failures in {spec_path}")
-        project = DbtProject(project_dir, emulator_output(emu.port, spec.dbt.get("database", "ANALYTICS")))
         prior = project.build_prior(spec.existing)
         if prior:
             click.echo(f"built {prior} relation(s) the project reads by name before building them, as a warehouse that has run before holds them")
@@ -117,6 +118,37 @@ def build(spec_path, project_dir, scale, history, db_path, keep, dbt_args):
         click.echo("\nto look at the data behind a failure: " + ("fauxflake query \"select ...\"" if keep else
                    "run again with --keep, then fauxflake query \"select ...\" (or --model <name>)"), err=True)
     sys.exit(0 if ok else 1)
+
+
+def _selected_tables(project, spec: Spec, dbt_args) -> set[str] | None:  # noqa: ANN001
+    """The source tables a dbt selection in `dbt_args` reads (`-s fct_orders+`), so that only those are generated: on a
+    project of hundreds of sources, generating the rest is most of each `simulate` step. None: every table (no selection,
+    a named selector, or one dbt could not resolve)."""
+    args = list(dbt_args or [])
+    if any(a in ("--selector",) for a in args):
+        return None
+    chosen, taking = [], False
+    for a in args:
+        if a in ("-s", "--select", "-m", "--models"):
+            taking = True
+        elif a.startswith("-"):
+            taking = False
+        elif taking:
+            chosen.append(a)
+    if not chosen:
+        return None
+    from .fit import tables_read
+    from .init import SelectsNothing, _scope
+
+    try:
+        picked = _scope(project, chosen)
+        manifest = json.loads((project.target_path / "manifest.json").read_text())
+    except (SelectsNothing, OSError, ValueError):
+        return None  # (dbt says what is wrong with the selection when it runs)
+    needed = tables_read(manifest, picked, {name: t.raw for name, t in spec.tables.items()})
+    if len(needed) < len(spec.tables):
+        click.echo(f"generating the {len(needed)} of {len(spec.tables)} source tables the selection reads", err=True)
+    return needed
 
 
 def _placeholder_lateness(spec: Spec) -> None:
@@ -143,7 +175,9 @@ def _why_skipped(results_path: Path, spec_path: str) -> None:
         return str(r.get("unique_id", "")).split(".", 1)[0]
     status = lambda r: str(r.get("status", "")).lower().rsplit(".", 1)[-1]  # noqa: E731 - ("RunStatus.Error" in dbt-core)
     broken = [r for r in results if kind(r) in ("model", "seed", "snapshot") and status(r) == "error"]
-    failed = [r["unique_id"].split(".")[2] for r in results if kind(r) in ("test", "unit_test") and status(r) in ("fail", "error")]
+    failed = [r["unique_id"].split(".")[2] for r in results if kind(r) in ("test", "unit_test") and status(r) == "fail"]
+    # (a test that errors, rather than returning rows, says nothing about the data: dbt's own message is the one to read)
+    broken += [r for r in results if kind(r) in ("test", "unit_test") and status(r) == "error"]
     try:  # (dbt 2.0 lists an ephemeral model, built into the others, as skipped)
         nodes = json.loads((results_path.parent / "manifest.json").read_text())["nodes"]
     except (OSError, ValueError, KeyError):
@@ -213,6 +247,7 @@ def simulate(spec_path, project_dir, scale, history, db_path, keep, days, step_h
     with serve(db_path=db_path) as emu:
         wh = Warehouse(emu, spec, scale)
         project = DbtProject(project_dir, emulator_output(emu.port, spec.dbt.get("database", "ANALYTICS")))
+        wh.only = _selected_tables(project, spec, dbt_args)
         drifts = run(wh, project, _start(spec, history), days, step_hours, list(dbt_args), log=click.echo)
     click.echo("")
     for d in drifts:
@@ -849,6 +884,7 @@ def scenarios(spec_path, project_dir, scale, history, db_path, keep, days, only,
     spec = Spec.load(spec_path)
     _placeholder_lateness(spec)
     start = _start(spec, history)
+    needed: set[str] | None = None  # (resolved once, by the first scenario's project)
     silent = False
     click.echo(f"{'scenario':<17} {'verdict':<16} detail")
     for name in only or SCENARIOS:
@@ -857,6 +893,9 @@ def scenarios(spec_path, project_dir, scale, history, db_path, keep, days, only,
         with serve() as emu:
             wh = Warehouse(emu, spec, scale, sc)
             project = DbtProject(project_dir, emulator_output(emu.port, spec.dbt.get("database", "ANALYTICS")))
+            if needed is None and dbt_args:
+                needed = _selected_tables(project, spec, dbt_args) or set(spec.tables)
+            wh.only = needed if needed and len(needed) < len(spec.tables) else None
             with contextlib.redirect_stdout(io.StringIO()):  # dbt's own output for failing runs
                 drifts = run(wh, project, start, days, 24, list(dbt_args), log=lambda *_: None, failures=failures)
         drifted = [d.model for d in drifts if not d.ok]

@@ -70,6 +70,12 @@ def simulate(wh: Warehouse, project: DbtProject, start: datetime, days: int, ste
              dbt_args: list[str] | None = None, log=print, failures: list[datetime] | None = None) -> list[Drift]:
     """With `failures`, a failing dbt build is recorded there instead of ending the run."""
     dbt_args = dbt_args or []
+    given = list(dbt_args)  # (the full refresh below picks its own resource types)
+    if failures is None and "--exclude-resource-type" not in dbt_args:
+        # (what is compared is the models: a test about production data that fails on generated data would end the run
+        # before anything is compared. `scenarios` keeps the tests: one that fails is how a bad day is caught)
+        dbt_args = [*dbt_args, "--exclude-resource-type", "test", "unit_test"]
+        log("tests are left out of the steps (`fauxflake build` runs them): what is compared is the incremental models")
     t0 = time.time()
     counts = wh.advance_to(start)
     log(f"{start:%Y-%m-%d %H:%M}  loaded {sum(counts.values()):>12,} rows  ({time.time() - t0:.1f}s)")
@@ -96,6 +102,6 @@ def simulate(wh: Warehouse, project: DbtProject, start: datetime, days: int, ste
     log("rebuilding from scratch to compare ...")
     # snapshots keep history that cannot be rebuilt, so they are left alone here and checked separately
     rebuild = ["build", "--full-refresh", "--resource-type", "model", "--resource-type", "seed"]
-    if not project.invoke([*rebuild, *dbt_args], schema="CI_REBUILD", quiet=True):
+    if not project.invoke([*rebuild, *given], schema="CI_REBUILD", quiet=True):
         raise SystemExit("dbt full refresh failed")
     return compare(wh.emu, project, "CI", "CI_REBUILD") + check_snapshots(wh.emu, project)

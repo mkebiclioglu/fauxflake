@@ -54,6 +54,9 @@ is new goes to the file of its dbt source. A table in two files is an error that
 
 ## Memory and time
 
+- **Only what a selection reads.** `build -s x+`, `simulate -s x+` and `scenarios -s x+` generate only the source
+  tables the selected models read: generating a table costs time whatever its rows, and a `simulate` step on 650 tables
+  spent 15 seconds on generating alone.
 - **Generated volume.** `build` makes a thousandth of each table's `rows_per_day` by default (`--scale 0.001`);
   `history` in the spec (or `--history`) sets how many days there are. `init` and `fit` try models on a few hundred
   rows per table, which is enough to find what fails.

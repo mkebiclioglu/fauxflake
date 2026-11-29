@@ -68,6 +68,7 @@ SLOW = {
     "test_check_passes_a_spec_for_a_source_read_only_with_star_beside_a_model_that_needs_data_to_compile",
     "test_init_fixes_what_keeps_models_from_building_and_reports_failing_tests", "test_scenarios_bend_the_data",
     "test_diff_pinpoints_a_logic_change",
+    "test_simulate_compares_the_models_of_a_project_whose_tests_fail_on_generated_data",
 }
 
 

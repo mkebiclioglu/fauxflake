@@ -125,3 +125,13 @@ def test_fit_select_fits_only_the_chosen_models_and_what_they_read(tmp_path):
     assert after["columns"]["REGION_CODE"]["v"] == [40, 60, 70]
     nothing = runner.invoke(main, ["fit", "--project-dir", str(PROJECT), "--spec", str(spec_path), "-s", "no_such_model"])
     assert nothing.exit_code != 0 and "selects no model" in nothing.output
+
+
+def test_simulate_compares_the_models_of_a_project_whose_tests_fail_on_generated_data(tmp_path):
+    spec_path = tmp_path / "fauxflake.yml"
+    runner = CliRunner()
+    assert runner.invoke(main, ["init", "--project-dir", str(PROJECT), "--spec", str(spec_path)]).exit_code == 0
+    # no_small_totals fails on the generated data; the incremental models are compared all the same
+    out = runner.invoke(main, ["simulate", "--project-dir", str(PROJECT), "--spec", str(spec_path), "--days", "2"])
+    assert "tests are left out of the steps" in out.output and "failed on the initial load" not in str(out.exception or "")
+    assert "account_totals" in out.output, out.output

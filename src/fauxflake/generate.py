@@ -813,6 +813,7 @@ class Warehouse:
         # a table whose spec cannot be generated is left empty, named, and the rest go on (`fit` learns from the error)
         self.keep_going = keep_going
         self.failed: dict[str, str] = {}
+        self.only: set[str] | None = None  # the tables to make, when a dbt selection reads only some (`build -s x+`)
         emulator.define_udfs(emu, spec.udfs)
         account.load(emu, spec.account)  # warehouses, resource monitors, parameters
         if spec.dbt.get("role"):  # the role policies see: `dbt: {role: ANALYST}`
@@ -867,6 +868,7 @@ class Warehouse:
         `only` limits a first load to those tables (the rest are already there)."""
         if self.now and until <= self.now:
             raise ValueError("the clock only moves forward")
+        only = only if only is not None else self.only
         cals = self._calendars(until, only)
         counts = {}
         for t in self.spec.ordered():
