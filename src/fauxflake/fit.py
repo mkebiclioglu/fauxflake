@@ -2808,7 +2808,7 @@ class Fitter:
                         continue
                     for other in texts:
                         del fields[other]
-                    fields[path] = copy.deepcopy(made)
+                    fields[path] = {**copy.deepcopy(made), **({"optional": field["optional"]} if "optional" in field else {})}
                     self.retyped.add(table)
                     self.learned.append(f"{table}.{column}: {path} read as an {m.group('kind').lower()}, generated as one.")
                     changed = True

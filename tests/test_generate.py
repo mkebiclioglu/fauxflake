@@ -261,6 +261,24 @@ def test_a_key_left_out_of_most_documents_is_left_out_however_it_is_read():
     assert rows > 500 and 0 < failed < rows * 0.15
 
 
+def test_a_field_found_to_be_an_object_is_one_however_else_it_is_read():
+    # Flipside's receipts: OBJECT_KEYS(status:Failure), and a reading that hands the field to PARSE_JSON as well
+    from fauxflake.spec import Spec
+
+    spec = Spec.from_raw({"seed": 42, "start": "2025-01-01", "tables": {"RAW.T.RECEIPTS": {
+        "volume": {"rows_per_day": 400, "weekly": [1] * 7}, "lateness": {"p": [0, 1], "seconds": [0, 1]},
+        "columns": {"V": {"gen": "object", "fields": {
+            "status.Failure": {"gen": "object", "fields": {}, "optional": 0.95},
+            "status.Failure~json": {"gen": "template", "template": "failure_{hex}", "optional": 0.95}}}}}}}, ".")
+    with serve() as emu:
+        Warehouse(emu, spec, 1.0).advance_to(datetime(2025, 1, 4))
+        rows, failed, kinds = emu.cursor().execute(
+            "select count(*), count_if(json_extract(V, '$.status.Failure') is not null), "
+            "list(distinct json_type(json_extract(V, '$.status.Failure'))) filter (where json_extract(V, '$.status.Failure') is not null) "
+            "from RAW.T.RECEIPTS").fetchone()
+    assert rows > 500 and 0 < failed < rows * 0.15 and kinds == ["OBJECT"]
+
+
 def test_less_than_a_row_a_day_is_a_row_every_few_days():
     from fauxflake.spec import Spec
 

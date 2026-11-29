@@ -273,8 +273,24 @@ class TableSQL:
         tree: dict = {}
         segments = {path: self.path_segments(path) for path in fields}
         nested = {s[:i] for s in segments.values() for i in range(1, len(s))}
+        # a field found to be an object (`status.Failure`, OBJECT_KEYS of it) that a reading also hands to PARSE_JSON
+        # (`status.Failure~json`): the object, which PARSE_JSON gives back, not JSON text of what that reading made up
+        documents = {segments[p] for p, d in fields.items() if d.get("gen") in ("object", "array") and segments[p] in nested
+                     and all(s[len(segments[p])] == "~json" for s in segments.values()
+                             if len(s) > len(segments[p]) and s[:len(segments[p])] == segments[p])}
         for path, d in fields.items():
             keys = segments[path]
+            if any(keys[:i] in documents for i in range(1, len(keys))):
+                continue
+            if keys in documents:
+                node = tree
+                for key in keys[:-1]:
+                    node = node.setdefault(key, {})
+                    if not isinstance(node, dict):
+                        break
+                else:
+                    node[keys[-1]] = ("leaf", path, d)
+                continue
             if keys and keys in nested and keys + ("~json",) in nested | set(segments.values()) and (
                     d.get("templates") or d.get("gen") == "categorical"):
                 # text that some models match by pattern and others parse as JSON: some rows hold the one, some the other
