@@ -158,6 +158,23 @@ def _close_connections() -> None:
         pass
 
 
+def selectors_in(args) -> list[str] | None:  # noqa: ANN001
+    """The selectors of a dbt command's arguments (`-s a+ b`, `--select`, `-m`), or None: no selection, or a named
+    `--selector` (resolved only by dbt itself)."""
+    args = list(args or [])
+    if "--selector" in args:
+        return None
+    chosen, taking = [], False
+    for a in args:
+        if a in ("-s", "--select", "-m", "--models"):
+            taking = True
+        elif a.startswith("-"):
+            taking = False
+        elif taking:
+            chosen.append(a)
+    return chosen or None
+
+
 class DbtProject:
     def __init__(self, project_dir: str | Path, output: dict, name: str = "emulator"):
         self.dir = Path(project_dir).resolve()

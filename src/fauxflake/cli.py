@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 from datetime import datetime, timedelta
@@ -124,17 +125,9 @@ def _selected_tables(project, spec: Spec, dbt_args) -> set[str] | None:  # noqa:
     """The source tables a dbt selection in `dbt_args` reads (`-s fct_orders+`), so that only those are generated: on a
     project of hundreds of sources, generating the rest is most of each `simulate` step. None: every table (no selection,
     a named selector, or one dbt could not resolve)."""
-    args = list(dbt_args or [])
-    if any(a in ("--selector",) for a in args):
-        return None
-    chosen, taking = [], False
-    for a in args:
-        if a in ("-s", "--select", "-m", "--models"):
-            taking = True
-        elif a.startswith("-"):
-            taking = False
-        elif taking:
-            chosen.append(a)
+    from .dbt import selectors_in
+
+    chosen = selectors_in(dbt_args)
     if not chosen:
         return None
     from .fit import tables_read
@@ -149,6 +142,16 @@ def _selected_tables(project, spec: Spec, dbt_args) -> set[str] | None:  # noqa:
     if len(needed) < len(spec.tables):
         click.echo(f"generating the {len(needed)} of {len(spec.tables)} source tables the selection reads", err=True)
     return needed
+
+
+def _hours(text: str | None) -> tuple[int, int] | None:
+    """`--hours 6-22`: the first and last hour of the day dbt runs in (22-5 runs through the night)."""
+    if not text:
+        return None
+    m = re.fullmatch(r"\s*(\d{1,2})\s*-\s*(\d{1,2})\s*", text)
+    if not m or not all(0 <= int(h) <= 23 for h in m.groups()):
+        raise click.BadParameter(f"{text!r}: give the first and last hour, as 6-22")
+    return int(m.group(1)), int(m.group(2))
 
 
 def _placeholder_lateness(spec: Spec) -> None:
@@ -233,8 +236,9 @@ def dbt_command(spec_path, project_dir, scale, history, db_path, keep, dbt_args)
 @with_common
 @click.option("--days", default=7, show_default=True, help="Simulated days to advance.")
 @click.option("--step-hours", default=24.0, show_default=True, help="Hours between dbt runs.")
+@click.option("--hours", default=None, help="Run dbt only in these hours of the day (UTC), as production's schedule does: 6-22.")
 @click.argument("dbt_args", nargs=-1, type=click.UNPROCESSED)
-def simulate(spec_path, project_dir, scale, history, db_path, keep, days, step_hours, dbt_args):
+def simulate(spec_path, project_dir, scale, history, db_path, keep, days, step_hours, hours, dbt_args):
     """Advance the clock run by run, then compare incremental models to a full refresh."""
     db_path = _warehouse_dir(project_dir, db_path, keep)
     from .dbt import DbtProject, emulator_output
@@ -248,7 +252,8 @@ def simulate(spec_path, project_dir, scale, history, db_path, keep, days, step_h
         wh = Warehouse(emu, spec, scale)
         project = DbtProject(project_dir, emulator_output(emu.port, spec.dbt.get("database", "ANALYTICS")))
         wh.only = _selected_tables(project, spec, dbt_args)
-        drifts = run(wh, project, _start(spec, history), days, step_hours, list(dbt_args), log=click.echo)
+        drifts = run(wh, project, _start(spec, history), days, step_hours, list(dbt_args), log=click.echo,
+                     hours=_hours(hours))
     click.echo("")
     for d in drifts:
         mark = "ok   " if d.ok else "DRIFT"

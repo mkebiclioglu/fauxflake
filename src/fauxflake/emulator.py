@@ -1074,6 +1074,9 @@ def _timestamp_struct(ts):  # noqa: ANN001, ANN202
     return pa.StructArray.from_arrays(arrays=arrays, fields=fields)
 
 
+STATEMENTS = [0]  # how many statements clients have sent (`simulate` says how many each step took)
+
+
 def _patch_fakesnow() -> None:
     global _patched
     if _patched:
@@ -1135,6 +1138,7 @@ def _patch_fakesnow() -> None:
     original = FakeSnowflakeCursor.execute
 
     def execute(self, command, *args, **kwargs):  # noqa: ANN001
+        STATEMENTS[0] += 1
         if os.environ.get("FAUXFLAKE_EMULATOR_TIMING"):  # for working on the emulator: where a statement's time goes
             self._fx_clock = {"start": time.monotonic(), "transform": 0.0, "transforms": 0, "run": 0.0, "runs": 0, "adjust": 0.0}
             try:
