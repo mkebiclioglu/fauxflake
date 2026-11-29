@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import sys
 import zlib
 from pathlib import Path
 from dataclasses import dataclass
@@ -806,9 +807,12 @@ class Warehouse:
     """The synthetic sources at a point in simulated time."""
 
     def __init__(self, emu: emulator.Emulator, spec: Spec, scale: float = 1.0, scenario: Scenario | None = None,
-                 freeze_clock: bool = True):
+                 freeze_clock: bool = True, keep_going: bool = True):
         self.emu, self.spec, self.scale, self.scenario = emu, spec, scale, scenario
         self.freeze_clock = freeze_clock
+        # a table whose spec cannot be generated is left empty, named, and the rest go on (`fit` learns from the error)
+        self.keep_going = keep_going
+        self.failed: dict[str, str] = {}
         emulator.define_udfs(emu, spec.udfs)
         account.load(emu, spec.account)  # warehouses, resource monitors, parameters
         if spec.dbt.get("role"):  # the role policies see: `dbt: {role: ANALYST}`
@@ -835,6 +839,28 @@ class Warehouse:
                                  [[c[0] for c in cal], [c[1] for c in cal], [c[2] for c in cal]])
             cals[t.name] = cal
         return cals
+
+    def _empty(self, t: Table) -> None:
+        """A table its spec could not generate, empty, with the columns and types the spec gives it."""
+        def kind(d: dict, typed: bool = True) -> str:
+            if d.get("type") and typed:
+                return duck_type(d["type"])
+            gen = d.get("gen")
+            if gen in ("event_time", "time_offset", "updated_at", "loaded_at", "valid_to"):
+                return "BIGINT" if d.get("epoch") else "VARCHAR" if d.get("format") else "TIMESTAMP"
+            if gen == "fk":
+                parent = self.spec.tables.get(str(d.get("ref", "")).upper())
+                return "VARCHAR" if parent is not None and parent.key[1].get("gen") == "hash_id" else "BIGINT"
+            return {"sequence": "BIGINT", "dist": "DOUBLE", "sum": "DOUBLE", "total": "DOUBLE", "object": "JSON",
+                    "array": "JSON"}.get(gen, "VARCHAR")
+        for typed in (True, False):  # (a `type` DuckDB does not know may be what failed: then the generator's own)
+            columns = ", ".join(f'"{c}" {kind(d, typed)}' for c, d in t.columns.items()) or '"_LOADED_AT" TIMESTAMP'
+            try:
+                self.cur.execute(f"create or replace table {t.sql} ({columns})")
+                return
+            except Exception:  # noqa: BLE001, S112
+                continue
+        self.cur.execute(f"create or replace table {t.sql} as select null::timestamp as _loaded_at where false")
 
     def advance_to(self, until: datetime, only: set[str] | None = None) -> dict[str, int]:
         """Move the clock forward, loading every row that arrives in (now, until].
@@ -865,12 +891,24 @@ class Warehouse:
             widened = bool(changed_at and until > changed_at)
             if widened and self.now is not None and self.now <= changed_at:
                 self.cur.execute(f'alter table {t.sql} add column "{sc.new_column}" varchar')
-            select = TableSQL(self.spec, t, sc).select(with_new_column=widened)
-            verb = f"create or replace table {t.sql} as" if self.now is None else f"insert into {t.sql} by name"
-            counts[t.name] = self.cur.execute(f"{verb} {select}", params).fetchone()[0]
-            if t.raw.get("mode") == "upsert":
-                self._keep_latest(t)
-            self._chain_versions(t)
+            try:
+                select = TableSQL(self.spec, t, sc).select(with_new_column=widened)
+                verb = f"create or replace table {t.sql} as" if self.now is None else f"insert into {t.sql} by name"
+                counts[t.name] = self.cur.execute(f"{verb} {select}", params).fetchone()[0]
+                if t.raw.get("mode") == "upsert":
+                    self._keep_latest(t)
+                self._chain_versions(t)
+            except Exception as e:  # noqa: BLE001 - one table's spec does not take the whole run down
+                if not self.keep_going:
+                    raise
+                counts[t.name] = 0
+                if t.name not in self.failed:
+                    self.failed[t.name] = " ".join(str(e).split())[:300]
+                    sys.stderr.write(f"could not generate {t.name}: {self.failed[t.name]}\n"
+                                     f"  it is empty: what reads it builds with no rows. Fix its spec, or check it with "
+                                     f"`fauxflake sample {t.name}`\n")
+                if self.now is None:
+                    self._empty(t)
         self._totals(only)
         if self.now is None:
             for name, rel in self.spec.existing.items():

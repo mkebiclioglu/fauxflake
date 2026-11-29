@@ -39,6 +39,23 @@ LOADED_AT = ["_LOADED_AT", "_FIVETRAN_SYNCED", "_AIRBYTE_EXTRACTED_AT", "_SDC_BA
 EVENT_TIME = ["OCCURRED_AT", "EVENT_TIMESTAMP", "EVENT_TIME", "EVENT_AT", "ORDERED_AT", "CREATED_AT", "CREATED",
               "TIMESTAMP", "CREATED_DATE", "DATE"]
 UPDATED_AT = ["UPDATED_AT", "MODIFIED_AT", "LAST_MODIFIED", "UPDATED", "_UPDATED_AT"]
+# when none of those is there: a time named for the load (written by the loader) or for the event (when it happened)
+# (a time suffix, or the leading underscore a loader marks its own columns with: IS_LOADED is a flag, not a time)
+_LOAD_WORDS = r"(?:LOADED|LOAD|EXTRACTED|EXTRACT|INGESTED|INGESTION|SYNCED|SYNC|RECEIVED|LANDED|INSERTED|BATCHED|COPIED|REPLICATED)"
+_EVENT_WORDS = r"(?:OCCURRED|HAPPENED|LOGGED|FORWARDED|SENT|RECORDED|OBSERVED|GENERATED|EVENT)"
+_TIME_SUFFIX = r"_?(?:AT|TIME|TS|TIMESTAMP|DATETIME|DT)_*"
+
+
+def _time_shape(words: str) -> re.Pattern:
+    return re.compile(rf"(?:_*(?:\w+_)?{words}{_TIME_SUFFIX}|_+(?:\w+_)?{words}_*)")
+
+
+LOADED_SHAPE = _time_shape(_LOAD_WORDS)
+EVENT_SHAPE = _time_shape(_EVENT_WORDS)
+# what `init` writes for how late rows land until something measured replaces it (`simulate` says so)
+PLACEHOLDER_LATENESS = {"p": [0, 0.5, 0.99, 1], "seconds": [1, 30, 3600, 86400]}
+# `__PERIOD_START__`: a placeholder a macro puts in the SQL and replaces before it runs, not a column
+PLACEHOLDER = re.compile(r"__\w+__")
 AMOUNT = {"p": [0, 0.5, 0.9, 0.99, 1], "v": [0, 20, 100, 500, 5000]}
 WEEK = {"p": [0, 0.5, 1], "seconds": [0, 86400, 604800]}
 
@@ -120,6 +137,8 @@ class SourceUse:
 
     def add(self, column: str, type_hint: str | None = None) -> None:
         column = column.upper()
+        if PLACEHOLDER.fullmatch(column):
+            return  # (`__PERIOD_START__`: a macro writes it in, and replaces it before the SQL runs)
         current = self.columns.get(column)
         # a cast to text says little (anything casts to text); a cast to a number or date says a lot
         if not current or (current.upper() in ("TEXT", "VARCHAR") and type_hint):
@@ -1728,6 +1747,8 @@ def _share_join_values(tables: dict[str, dict], joins: list, notes: list[str], l
                 for t in (gen[m].get("templates") or ()) if gen[m]["gen"] == "template" else ():
                     if "{" not in t:
                         values.setdefault(t, 0.16)
+            total = sum(float(w) for w in values.values()) or 1.0  # (shares that add up to 1, once merged)
+            values = {v: round(float(w) / total, 4) for v, w in values.items()}
             for m in free:
                 put(m, {"gen": "categorical", "values": dict(values)})
         elif any(gen[m]["gen"] == "template" and any("{" not in t for t in gen[m].get("templates") or ()) for m in free):
@@ -2465,6 +2486,13 @@ def first(candidates: list[str], columns) -> str | None:
     return next((c for c in candidates if c in columns), None)
 
 
+def named_like(pattern: re.Pattern, columns) -> str | None:
+    """The column whose name has that shape (`_EXTRACTED_AT_`, `LOG_FORWARDED_TIME`): one a loader writes itself (a
+    leading underscore) before the rest."""
+    hits = [c for c in columns if pattern.fullmatch(str(c).upper())]
+    return min(hits, key=lambda c: (not str(c).startswith("_"), len(str(c)))) if hits else None
+
+
 class Analysis:
     """What reading the project gives: a first spec, notes for the user, and where each model
     column comes from (so a failing test can be traced to the source column it is about)."""
@@ -2810,9 +2838,9 @@ def analyse(manifest: dict, database: str) -> Analysis:
             # only ever read with `select *`: `init` learns the columns by running the models (see fit.py)
             cols = {"_LOADED_AT": None}
         loaded = (src.get("loaded_at_field") or (src.get("config") or {}).get("loaded_at_field") or "").upper()
-        loaded = loaded if loaded in cols else first(LOADED_AT, cols)
+        loaded = loaded if loaded in cols else first(LOADED_AT, cols) or named_like(LOADED_SHAPE, cols)
         key = keys.get(name) or first([f"{name.split('.')[-1].rstrip('S')}_ID", "ID"], cols)
-        event = first([c for c in EVENT_TIME if c != loaded], cols)
+        event = first([c for c in EVENT_TIME if c != loaded], cols) or named_like(EVENT_SHAPE, [c for c in cols if c != loaded])
         updated = first(UPDATED_AT, cols)
         if not keys.get(name):
             (assumed if key else keyless).append(f"{name}.{key}" if key else name)
@@ -3007,7 +3035,7 @@ def analyse(manifest: dict, database: str) -> Analysis:
         periods_have_length(out)
         tables[name] = {
             "volume": {"rows_per_day": 100_000, "weekly": [1, 1, 1, 1, 1, 1, 1]},  # placeholder: 100 rows a day at the default scale
-            "lateness": {"p": [0, 0.5, 0.99, 1], "seconds": [1, 30, 3600, 86400]},  # placeholder
+            "lateness": dict(PLACEHOLDER_LATENESS),  # placeholder
             "columns": out,
         }
     # `dbt_utils.pivot('role', dbt_utils.get_column_values(ref('users'), 'role'))` writes one column per value it

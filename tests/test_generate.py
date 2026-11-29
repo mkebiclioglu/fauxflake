@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 
+import pytest
 import snowflake.connector
 
 from fauxflake.emulator import rewrite, serve
@@ -705,3 +706,34 @@ def test_a_snapshot_kept_as_a_source_holds_versions_each_valid_until_the_next():
         gaps = cur.execute("""select count(*) from (select DBT_VALID_TO, lead(DBT_VALID_FROM) over (partition by ID order by DBT_VALID_FROM) as nxt
                               from RAW.SNAPSHOTS.ACCOUNTS) where DBT_VALID_TO is distinct from nxt""").fetchone()[0]
     assert current == keys == 5 and gaps == 0
+
+
+def test_a_table_that_cannot_be_generated_is_left_empty_and_the_rest_are_made(emu, capsys):
+    import yaml
+
+    from fauxflake.spec import Spec
+
+    spec = Spec.from_raw(yaml.safe_load("""
+seed: 1
+start: '2025-01-01'
+tables:
+  RAW.APP.GOOD:
+    volume: {rows_per_day: 10}
+    columns:
+      ID: {gen: sequence}
+  RAW.APP.BROKEN:
+    volume: {rows_per_day: 10}
+    columns:
+      ID: {gen: sequence}
+      SIZE: {gen: dist, p: [0, 1], v: [1, 9], type: NOT_A_TYPE}
+      SEEN_AT: {gen: event_time}
+"""), ".")
+    wh = Warehouse(emu, spec, 1.0)
+    counts = wh.advance_to(datetime(2025, 1, 5))
+    assert counts["RAW.APP.GOOD"] > 0 and counts["RAW.APP.BROKEN"] == 0
+    assert "RAW.APP.BROKEN" in wh.failed and "could not generate RAW.APP.BROKEN" in capsys.readouterr().err
+    columns = emu.duck.execute("select column_name, data_type from information_schema.columns "
+                               "where table_catalog = 'RAW' and table_name = 'BROKEN' order by ordinal_position").fetchall()
+    assert [c for c, _ in columns] == ["ID", "SIZE", "SEEN_AT"] and columns[2][1].startswith("TIMESTAMP")
+    with pytest.raises(Exception):  # (`fit` learns from the error itself)
+        Warehouse(emu, spec, 1.0, keep_going=False).advance_to(datetime(2025, 1, 5))

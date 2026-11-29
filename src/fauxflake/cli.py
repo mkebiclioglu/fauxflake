@@ -119,6 +119,19 @@ def build(spec_path, project_dir, scale, history, db_path, keep, dbt_args):
     sys.exit(0 if ok else 1)
 
 
+def _placeholder_lateness(spec: Spec) -> None:
+    """`simulate` and `scenarios` find what late data does only as late as the spec makes it: say when the lateness is
+    still the placeholder `init` wrote, which no measurement backs."""
+    from .init import PLACEHOLDER_LATENESS
+
+    left = sorted(name for name, t in spec.tables.items() if (t.raw.get("lateness") or None) in (None, PLACEHOLDER_LATENESS))
+    if left:
+        click.echo(f"note: {len(left)} of {len(spec.tables)} source table(s) still have the lateness `init` guessed (half of the "
+                   "rows within 30 seconds, the last within a day), not a measured one: late data is only as late as the "
+                   f"spec says. `fauxflake profile` measures it, or write each table's `lateness:` ({', '.join(left[:4])}"
+                   f"{' ...' if len(left) > 4 else ''})", err=True)
+
+
 def _why_skipped(results_path: Path, spec_path: str) -> None:
     """After a build that failed only because tests did: say so, since dbt skips everything after a failing test and the
     count of skipped nodes reads like a broken project. A test about production data fails on generated data."""
@@ -196,6 +209,7 @@ def simulate(spec_path, project_dir, scale, history, db_path, keep, days, step_h
     from .simulate import simulate as run
 
     spec = Spec.load(spec_path)
+    _placeholder_lateness(spec)
     with serve(db_path=db_path) as emu:
         wh = Warehouse(emu, spec, scale)
         project = DbtProject(project_dir, emulator_output(emu.port, spec.dbt.get("database", "ANALYTICS")))
@@ -833,6 +847,7 @@ def scenarios(spec_path, project_dir, scale, history, db_path, keep, days, only,
     from .simulate import simulate as run
 
     spec = Spec.load(spec_path)
+    _placeholder_lateness(spec)
     start = _start(spec, history)
     silent = False
     click.echo(f"{'scenario':<17} {'verdict':<16} detail")

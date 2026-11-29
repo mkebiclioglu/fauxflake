@@ -1877,3 +1877,35 @@ def test_a_key_hashed_beside_the_star_of_a_cte_chain_is_not_the_sources():
     }
     columns = build_spec(manifest, "A")[0]["tables"]["LOAD.SNAPSHOTS.RPT_SNAPSHOT"]["columns"]
     assert "METRIC_ID" in columns and "METRIC_SNAPSHOT_ID" not in columns
+
+
+def test_times_named_for_the_load_and_the_event_are_those_and_placeholders_are_not_columns():
+    from fauxflake.init import build_spec
+
+    # a log forwarder's table: when a line was sent on, and when the loader took it in; a batching macro writes
+    # `__PERIOD_START__` and `__PERIOD_END__` into the SQL and replaces them before it runs
+    sql = """select line_id, payload, forwarded_at, _extracted_at_
+             from raw.logs.lines
+             where _extracted_at_ > __PERIOD_START__ and _extracted_at_ <= __PERIOD_END__"""
+    manifest = {
+        "sources": {"source.p.logs.lines": {"database": "RAW", "schema": "LOGS", "name": "lines", "identifier": "lines", "columns": {}}},
+        "nodes": {"model.p.lines": {"resource_type": "model", "depends_on": {"nodes": ["source.p.logs.lines"]},
+                                    "relation_name": "A.B.LINES", "config": {"materialized": "table"}, "compiled_code": sql}},
+    }
+    columns = build_spec(manifest, "A")[0]["tables"]["RAW.LOGS.LINES"]["columns"]
+    assert columns["_EXTRACTED_AT_"]["gen"] == "loaded_at"
+    assert columns["FORWARDED_AT"]["gen"] == "event_time"
+    assert not any(c.startswith("__PERIOD") for c in columns)
+
+
+def test_a_flag_named_like_a_load_is_not_a_time():
+    from fauxflake.init import build_spec
+
+    sql = "select id, is_loaded, created_at from raw.app.jobs where is_loaded"
+    manifest = {
+        "sources": {"source.p.app.jobs": {"database": "RAW", "schema": "APP", "name": "jobs", "identifier": "jobs", "columns": {}}},
+        "nodes": {"model.p.jobs": {"resource_type": "model", "depends_on": {"nodes": ["source.p.app.jobs"]},
+                                   "relation_name": "A.B.JOBS", "config": {"materialized": "table"}, "compiled_code": sql}},
+    }
+    columns = build_spec(manifest, "A")[0]["tables"]["RAW.APP.JOBS"]["columns"]
+    assert columns["IS_LOADED"]["gen"] != "loaded_at" and columns["CREATED_AT"]["gen"] == "event_time"

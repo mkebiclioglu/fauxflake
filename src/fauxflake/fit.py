@@ -440,7 +440,7 @@ class Fitter:
             # a few hundred rows per table: enough for filters to let some through, little enough to be quick
             smallest = min((float((t.raw.get("volume") or {}).get("rows_per_day", 1000)) for t in spec.tables.values()), default=1000.0)
             scale = min(1.0, max(1e-5, 100.0 / max(smallest, 1.0)))
-        wh = Warehouse(self.emu, spec, scale)
+        wh = Warehouse(self.emu, spec, scale, keep_going=False)
         if only is None and not os.environ.get("FAUXFLAKE_FIT_REGENERATE_ALL"):
             only = self._changed_since_generated(spec, scale, history)
         if self.scope_tables is not None:  # (`--select`: the tables the chosen models read, and no others)
@@ -532,7 +532,11 @@ class Fitter:
         return removed
 
     def add_column(self, table: str, col: str) -> bool:
+        from .init import PLACEHOLDER
+
         columns = self.tables[table].setdefault("columns", {})
+        if PLACEHOLDER.fullmatch(col):
+            return False  # (`__PERIOD_START__`: a placeholder a macro replaces before the SQL runs, not a column)
         if col in columns or _WRITTEN_BY_DBT.match(col):
             return False  # (there already, or what dbt_utils.union_relations writes itself: never a source's column)
         if any(column_name(c).upper() == col.upper() for c in columns):
