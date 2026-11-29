@@ -219,8 +219,8 @@ class DbtProject:
 
     def invoke(self, args: list[str], schema: str = "CI", quiet: bool = False, silent: bool = False) -> bool:
         os.environ["FAUXFLAKE_SCHEMA"] = schema
-        if self._local and not self._databases_ready and args and args[0] in ("build", "run", "seed", "snapshot", "test"):
-            self._create_databases()
+        if self._local and not self._databases_ready and args and args[0] in ("build", "run", "seed", "snapshot", "test", "compile", "show"):
+            self._create_databases()  # (dbt 2.0 runs `on-run-start` when it compiles too)
         os.environ.setdefault("DBT_SEND_ANONYMOUS_USAGE_STATS", "false")
         args = list(args)
         if args and args[0] == "build":
@@ -289,6 +289,8 @@ class DbtProject:
         Jinja needs relations that do not exist yet fails alone instead of stopping the rest."""
         os.environ["FAUXFLAKE_SCHEMA"] = "CI"
         os.environ.setdefault("DBT_SEND_ANONYMOUS_USAGE_STATS", "false")
+        if self._local and not self._databases_ready and engine() == 2:
+            self._create_databases()  # (dbt 2.0 runs `on-run-start` when it compiles: `create schema if not exists prep.x`)
         restore = None
         if engine() == 1:
             from dbt.task.compile import CompileTask

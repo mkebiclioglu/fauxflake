@@ -1651,6 +1651,38 @@ def test_dbt_first_runs_its_commands_before_each_build(tmp_path, monkeypatch):
     assert project.invoke(["test"]) and ran == ["test"]
 
 
+def test_the_databases_a_project_writes_to_are_there_before_it_compiles(tmp_path, monkeypatch):
+    """dbt 2.0 runs `on-run-start` when it compiles (GitLab's `create schema if not exists "PREP_DATABASE".snowplow_x`):
+    on Snowflake those databases exist, so here they are made before `check` or `init` compiles."""
+    import json
+    from pathlib import Path
+
+    from fauxflake import dbt, emulator
+    from fauxflake.dbt import DbtProject
+
+    (tmp_path / "dbt_project.yml").write_text("name: p\nprofile: p\nversion: '1'\nconfig-version: 2\n")
+    made, ran = [], []
+
+    def run(args, echo=True):  # noqa: ANN001, ANN202
+        command = next(a for a in args if not a.startswith("-") and a not in ("none",))
+        ran.append(command)
+        target = Path(args[args.index("--target-path") + 1])
+        target.mkdir(parents=True, exist_ok=True)
+        node = {"resource_type": "model", "database": "PREP_DATABASE", "schema": "SNOWPLOW", "compiled_code": "select 1"}
+        (target / "manifest.json").write_text(json.dumps({"nodes": {"model.p.m": node}, "sources": {}}))
+        return dbt.Outcome(True)
+
+    monkeypatch.setattr(dbt, "run_dbt", run)
+    monkeypatch.setattr(dbt, "engine", lambda: 2)
+    monkeypatch.setattr(emulator, "CURRENT", type("E", (), {"ensure_database": lambda self, *names: made.append(names)})())
+    DbtProject(tmp_path, {"type": "snowflake", "host": "127.0.0.1"}).compile()
+    assert ran == ["parse", "compile"] and made == [("PREP_DATABASE", "SNOWPLOW")]
+    ran.clear()
+    made.clear()
+    assert DbtProject(tmp_path, {"type": "snowflake", "host": "127.0.0.1"}).invoke(["compile"])
+    assert ran == ["parse", "compile"] and made == [("PREP_DATABASE", "SNOWPLOW")]
+
+
 def test_on_dbt_2_a_failing_test_blocks_nothing_and_the_tests_get_no_flag_only_a_build_takes(tmp_path, monkeypatch):
     from fauxflake import dbt
     from fauxflake.dbt import DbtProject
