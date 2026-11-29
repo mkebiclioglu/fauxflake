@@ -380,9 +380,9 @@ on an existing spec whenever the project changes.
 ```yaml
 - uses: actions/checkout@v7
   with: {fetch-depth: 0}
-- uses: mkebiclioglu/fauxflake@v0.5.0
+- uses: mkebiclioglu/fauxflake@v0.6.0
   with: {command: build}
-- uses: mkebiclioglu/fauxflake@v0.5.0
+- uses: mkebiclioglu/fauxflake@v0.6.0
   with: {command: simulate, args: --days 14}
 ```
 
