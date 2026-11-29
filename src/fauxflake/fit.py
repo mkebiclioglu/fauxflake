@@ -479,6 +479,9 @@ class Fitter:
                 columns = (self.tables.get(owner) or {}).get("columns") or {}
                 if col in columns:
                     del columns[col]
+                    gone = self.tables[owner].setdefault("not_columns", [])  # (so `fit` and `check` leave it out from now on)
+                    if col not in gone:
+                        gone.append(col)
                     with contextlib.suppress(Exception):
                         self.emu.duck.execute(f'alter table {quoted(owner)} drop column if exists "{col}"')
                     self.learned.append(f"{owner}.{col}: written out by a model beside `*` of it, so not the table's own; taken out.")
@@ -495,6 +498,11 @@ class Fitter:
         if any(column_name(c).upper() == col.upper() for c in columns):
             return False  # ("Employee_ID" is there, quoted in its case: DuckDB cannot hold EMPLOYEE_ID beside it)
         columns[col] = guess(col, None)
+        gone = self.tables[table].get("not_columns") or []
+        if col in gone:  # (a model reads it of the table itself after all)
+            gone.remove(col)
+            if not gone:
+                self.tables[table].pop("not_columns")
         self.emu.duck.execute(f'alter table {quoted(table)} add column if not exists "{col}" {duck_type(columns[col])}')
         self.learned.append(f"{table}.{col}: read by a model, added.")
         self.retyped.add(table)  # what was built from it (a view over `select *` keeps its old columns) is built again

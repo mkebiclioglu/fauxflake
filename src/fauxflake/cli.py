@@ -692,14 +692,15 @@ def check(spec_path, project_dir):
     from .dbt import DbtProject, emulator_output
     from .emulator import serve
     from .init import check as find_problems
-    from .init import unknown_functions
+    from .init import project_functions, unknown_functions
 
     spec = Spec.load(spec_path)
     database = spec.dbt.get("database", "ANALYTICS")
     with serve() as emu:
         project = DbtProject(project_dir, emulator_output(emu.port, database))
         manifest = project.compile()  # (a model whose Jinja needs data to compile fails alone, as in `init`)
-        unknown = [name for name in unknown_functions(manifest, emu) if name not in spec.udfs]
+        made = project_functions(manifest)
+        unknown = [name for name in unknown_functions(manifest, emu) if name not in spec.udfs and name not in made]
     problems = find_problems(manifest, spec, database)
     problems += [f"{name}(): not a function the emulator knows, add a stand-in under `udfs` in the spec" for name in unknown]
     for problem in problems:

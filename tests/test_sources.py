@@ -141,3 +141,19 @@ def test_a_model_sees_the_columns_a_source_has_now_not_the_ones_an_earlier_run_f
     assert project.invoke(["run"])
     cur.execute("select * from ANALYTICS.CI.LISTED")
     assert [c[0] for c in cur.description] == ["ID", "NAME"]
+
+
+def test_check_leaves_out_what_a_model_writes_beside_a_star_and_the_functions_the_project_creates(emu, spec):
+    from conftest import EXAMPLE
+    from fauxflake.dbt import DbtProject, emulator_output
+    from fauxflake.init import check, project_functions
+
+    manifest = DbtProject(EXAMPLE, emulator_output(emu.port, "ANALYTICS")).compile()
+    taken = upsert_spec(spec)
+    del taken.tables["RAW.SHOP.ORDERS"].columns["CHANNEL"]
+    taken.tables["RAW.SHOP.ORDERS"].raw["not_columns"] = ["CHANNEL"]  # (as `fit` records it)
+    assert check(manifest, taken, "ANALYTICS") == []
+    macros = {"macro.p.udfs": {"package_name": "p", "macro_sql":
+                               'CREATE OR REPLACE FUNCTION "{{ db | trim }}".{{ target.schema }}.id15to18("input_id" string)'},
+              "macro.dbt.x": {"package_name": "dbt", "macro_sql": "create function not_mine(a int)"}}
+    assert project_functions({"macros": macros, "nodes": {}}) == {"id15to18"}

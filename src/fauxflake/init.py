@@ -3690,6 +3690,24 @@ def unknown_functions(manifest: dict, emu) -> dict[str, set[int]]:  # noqa: ANN0
     return missing
 
 
+_CREATES_FUNCTION = re.compile(r"(?is)\bcreate\s+(?:or\s+replace\s+)?(?:secure\s+)?(?:temp(?:orary)?\s+)?function\s+"
+                               r"(?:if\s+not\s+exists\s+)?[^(;]*?([A-Za-z_][\w$]*)\"?\s*\(")
+
+
+def project_functions(manifest: dict) -> set[str]:
+    """The functions the project's own macros create (`CREATE OR REPLACE FUNCTION "{{ db }}".{{ schema }}.id15to18(`),
+    which its hooks call: what `check` cannot see made, since compiling runs no hooks."""
+    found: set[str] = set()
+    for macro in (manifest.get("macros") or {}).values():
+        if macro.get("package_name") in ("dbt", "dbt_snowflake"):
+            continue
+        found |= {name.lower() for name in _CREATES_FUNCTION.findall(macro.get("macro_sql") or "")}
+    for node in (manifest.get("nodes") or {}).values():
+        if node.get("resource_type") == "operation":  # on-run-start written out in dbt_project.yml
+            found |= {name.lower() for name in _CREATES_FUNCTION.findall(node.get("raw_code") or "")}
+    return found
+
+
 def udf_stubs(missing: dict[str, set[int]]) -> dict[str, str]:
     """A placeholder for each unknown function, so the project builds: every call returns NULL."""
     return {name: ", ".join(f"({', '.join(f'a{i}' for i in range(n))}) as null::varchar" for n in sorted(arities))
@@ -3775,6 +3793,7 @@ def update_spec(project, path: Path, database: str, emu, log=print) -> list[str]
             continue
         columns = tables[name].setdefault("columns", {})
         held = {column_name(c).upper() for c in columns}  # (`"Employee_ID"`, which a model quotes, is EMPLOYEE_ID read)
+        held |= {str(c).upper() for c in tables[name].get("not_columns") or []}  # (what a model writes beside `*` of it)
         for col, gen in table["columns"].items():
             if col not in columns and column_name(col).upper() not in held and gen.get("gen") != "loaded_at":
                 # (one no model reads stays out if it was taken out)
@@ -3909,7 +3928,8 @@ def check(manifest: dict, spec, database: str) -> list[str]:
             continue
         if set(table["columns"]) == {"_LOADED_AT"} and have.columns:
             continue  # (read only with `select *`, or by models whose Jinja needs data to compile: what it holds is learned by running them)
-        held = {c.strip('"').upper() for c in have.columns}  # (`"Closed_as_of_Date_$"`, as running the models found it)
+        held = {c.strip('"').upper() for c in [*have.columns, *(have.raw.get("not_columns") or [])]}
+        # (`"Closed_as_of_Date_$"`, as running the models found it; and what `fit` found a model writes beside `*` of it)
         for col in table["columns"]:
             if col.strip('"').upper() not in held:
                 problems.append(f"{name}.{col}: used by the project, missing from the spec")

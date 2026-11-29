@@ -1251,6 +1251,9 @@ def test_a_column_written_beside_a_star_that_an_earlier_run_made_up_from_its_nam
     f.emu = type("E", (), {"duck": _Duck()})()
     assert f.doubled_by_a_star("m", "duplicate column name 'SNAPSHOT_DATE'")
     assert list(tables["LOAD.SNAPSHOTS.RENEW"]["columns"]) == ["ARR"]
+    assert tables["LOAD.SNAPSHOTS.RENEW"]["not_columns"] == ["SNAPSHOT_DATE"]  # (so the next `fit` and `check` leave it out)
+    f.add_column("LOAD.SNAPSHOTS.RENEW", "SNAPSHOT_DATE")  # (unless a model reads it of the table itself)
+    assert "not_columns" not in tables["LOAD.SNAPSHOTS.RENEW"]
 
 
 def test_a_source_column_a_macro_writes_out_beside_an_alias_of_its_name_is_taken_out_when_read_ambiguously():
