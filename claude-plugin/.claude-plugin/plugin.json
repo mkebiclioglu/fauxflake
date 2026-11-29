@@ -1,0 +1,8 @@
+{
+  "name": "fauxflake",
+  "description": "Use fauxflake on a dbt-on-Snowflake project: build and test it offline on generated data, check incremental models for drift, and read what fails.",
+  "author": {"name": "fauxflake"},
+  "homepage": "https://mkebiclioglu.github.io/fauxflake/",
+  "repository": "https://github.com/mkebiclioglu/fauxflake",
+  "license": "MIT"
+}

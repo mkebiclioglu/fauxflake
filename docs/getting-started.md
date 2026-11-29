@@ -63,3 +63,9 @@ fauxflake profile --connection prod_readonly   # optional: real volumes and dist
 
 `check` is quick and belongs in CI; `fit` is what you run when it fails. See [In CI](ci.md) for the workflow, and
 [Large projects](large-projects.md) when the project has hundreds of sources.
+
+## With a coding agent
+
+In Claude Code, `/plugin install fauxflake --marketplace mkebiclioglu/fauxflake` installs a skill for this: setting
+fauxflake up on a project, the facts the spec needs from you (how late rows land, which column is the load time, the
+account's time zone), and how to read `init`'s notes, failing tests and drift.

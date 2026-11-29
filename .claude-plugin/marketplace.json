@@ -1,0 +1,11 @@
+{
+  "name": "fauxflake",
+  "owner": {"name": "mkebiclioglu"},
+  "plugins": [
+    {
+      "name": "fauxflake",
+      "source": "./claude-plugin",
+      "description": "Use fauxflake on a dbt-on-Snowflake project: offline builds on generated data, drift checks for incremental models."
+    }
+  ]
+}

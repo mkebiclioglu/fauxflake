@@ -127,6 +127,17 @@ the tag, and so does the emulator.</sub>
 [`examples/jaffle-shop`](examples/jaffle-shop) is dbt Labs' jaffle-shop with a complete pull request workflow: spec
 check, build, simulation, scenarios, and the data diff posted as a comment.
 
+## With a coding agent
+
+In Claude Code, this installs a skill that knows how to set fauxflake up on a dbt project, what the spec needs from you
+(lateness, which column is the load time), and how to read what fails:
+
+```
+/plugin install fauxflake --marketplace mkebiclioglu/fauxflake
+```
+
+Working on fauxflake itself: [`AGENTS.md`](AGENTS.md) is the map of the repository for agents and people alike.
+
 ## Documentation
 
 | | |
