@@ -3973,8 +3973,11 @@ def _fit(project, path: Path, database: str, emu, manifest: dict, analysis: Anal
         models = [n for n in manifest["nodes"].values() if n["resource_type"] == "model"
                   and n["unique_id"] in (getattr(fitter, "scope", None) or {n["unique_id"]})]
         failures = fitter.learn_from_models(manifest, database)
-        if len(failures) > before * 0.9 and (len(fitter.learned) == known or before - len(failures) < 3):
-            break  # compiling again changes little now: the build takes it from here
+        if (len(failures) > before * 0.9 and (len(fitter.learned) == known or before - len(failures) < 3)) \
+                or (not failures and len(fitter.learned) == known):
+            # compiling again changes little now: the build takes it from here. (Nothing failing and nothing learned is
+            # that too: every model ran again for nothing, 37 minutes a pass on a project of 2,000 models)
+            break
     fitter.drop_models(manifest)
     # the data is the user's to describe: a build round fixes what keeps models from building (types, missing
     # columns), and the tests that fail on the data as it is are reported. FAUXFLAKE_FIT_TESTS=1 also learns from them

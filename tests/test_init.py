@@ -1810,6 +1810,35 @@ def test_the_fit_stops_compiling_again_once_nothing_fails_but_the_models_left_to
     assert len(runs) == 2  # the first run, then one after compiling again to retry the model that failed
 
 
+def test_the_fit_stops_compiling_again_when_nothing_fails_and_nothing_is_learned(tmp_path, monkeypatch):
+    # GitLab on dbt 2.0: models that never compile (not ones that inspect the warehouse) kept every model running
+    # again, 37 minutes a pass, though nothing failed and nothing was learned
+    from types import SimpleNamespace
+
+    from fauxflake import fit, init
+
+    monkeypatch.setenv("FAUXFLAKE_FIT_NO_BUILD", "1")
+    runs = []
+
+    class Fitter:
+        def __init__(self, *a, **k):
+            self.learned, self.spec, self.deferred = [], {}, set()
+
+        def learn_from_models(self, manifest, database):
+            runs.append(len(runs))
+            return []
+
+        generate = drop_models = save = lambda self, *a: None
+
+    monkeypatch.setattr(fit, "Fitter", Fitter)
+    nodes = {"model.p.a": {"unique_id": "model.p.a", "resource_type": "model", "compiled_code": "select 1"},
+             "model.p.c": {"unique_id": "model.p.c", "resource_type": "model"}}  # (does not compile)
+    project = SimpleNamespace(compile=lambda: {"nodes": dict(nodes)}, invoke=lambda *a, **k: None)
+    emu = SimpleNamespace(_fs=SimpleNamespace(results_cache={}))
+    init._fit(project, tmp_path / "fauxflake.yml", "ANALYTICS", emu, {"nodes": nodes}, SimpleNamespace(bounds={}), print)
+    assert len(runs) == 2  # the first run, and one after compiling again: it changed nothing
+
+
 def test_variables_named_only_where_dbt_never_reads_get_no_placeholder(tmp_path, monkeypatch):
     # jaffle-shop's audit_helper package names 38 variables in its own integration tests' profiles
     from fauxflake.init import provide_env
