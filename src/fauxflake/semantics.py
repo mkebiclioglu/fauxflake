@@ -510,6 +510,9 @@ MACROS = zoned.MACROS + [
     f"create or replace macro {_NS}_fx_localtimestamp() as {_NS}_sf_fraction(current_localtimestamp(), 3)",
     # the nanoseconds within the second, of a TIME as of a timestamp (DuckDB's MICROSECOND counts the seconds too)
     f"create or replace macro {_NS}_sf_nanosecond(x) as (microsecond(x) % 1000000) * 1000",
+    # the nine digits of the nanoseconds within the second, as FF9 writes them (of a value held in microseconds, the last
+    # three are 0; before 1970 the count is negative, and the second's own nanoseconds are what is past it)
+    f"create or replace macro {_NS}_sf_ns9(x) as lpad((((epoch_ns(x::timestamp_ns) % 1000000000) + 1000000000) % 1000000000)::varchar, 9, '0')",
     # RANDOM(): a 64-bit integer, any of them (fakesnow's rewrite of it is made again in each SELECT a CTE is part of)
     f"""create or replace macro {_NS}_fx_random() as cast(cast(floor(random() * 4294967296) as hugeint) * 4294967296
           + cast(floor(random() * 4294967296) as hugeint) - 9223372036854775808 as bigint)""",
@@ -2166,6 +2169,15 @@ def _fix(node: exp.Expression) -> exp.Expression:
     if isinstance(node, exp.Add) and isinstance(node.expression, exp.Interval) \
             and (node.expression.unit and node.expression.unit.name.upper() in _DAY_UNITS):
         return _fn("_sf_like", node.this.copy(), node)
+    if isinstance(node, (exp.DateAdd, exp.TimestampAdd, exp.TimeAdd, exp.TsOrDsAdd, exp.DatetimeAdd)) and node.unit \
+            and node.unit.name.upper() in ("NANOSECOND", "NANOSECONDS") and not node.meta.get("fx_ns"):
+        # DATEADD(nanosecond, ...): a whole number of them, rounded as Snowflake rounds (1.5 adds 2), as DuckDB adds only
+        # an integer; and NANOSECONDS, which Snowflake reads too, is NANOSECOND
+        node.meta["fx_ns"] = True
+        node.set("unit", exp.var("NANOSECOND"))
+        amount = node.expression
+        if not (isinstance(amount, exp.Literal) and amount.is_int):
+            node.set("expression", exp.cast(exp.func("round", amount.copy()), "bigint"))
     if isinstance(node, (exp.DateAdd, exp.DateSub, exp.TimestampAdd)) and isinstance(node.this, (exp.Concat, exp.DPipe)):
         # DATEADD(month, 1, CONCAT(year, '-01-01')): text put together is read as a timestamp
         node.set("this", exp.cast(exp.paren(node.this.copy()), "timestamp"))
@@ -2770,9 +2782,42 @@ def _documents_as_text(transformed: exp.Expression) -> None:
                                           true=_fn("_fx_json_sorted", whole))], default=cast.copy()))
 
 
+_FRACTION_WIDTHS = {"%f_zero": 0, "%f_one": 1, "%f_two": 2, "%f_four": 4, "%f_five": 5, "%f_seven": 7, "%f_eight": 8,
+                    "%f_nine": 9, "%n": 9}
+_FRACTION = re.compile("|".join(sorted(_FRACTION_WIDTHS, key=len, reverse=True)))
+
+
 def finish(transformed: exp.Expression) -> exp.Expression:
     """Fix-ups on the DuckDB side of the translation."""
     transformed = balance_chains(transformed)
+    for written in list(transformed.find_all(exp.TimeToStr)):
+        # TO_CHAR(..., 'FF9'), and FF1 to FF8 but FF3 and FF6: sqlglot writes each as DuckDB's %n, which writes six digits,
+        # then what follows it in the format, then the last three and a NUL byte. The digits are written apart, as many as
+        # the format asks for (Snowflake cuts the rest off), between what comes before and after them
+        fmt = written.args.get("format")
+        if isinstance(fmt, exp.Literal) and '"' in fmt.name:
+            # text in double quotes is written as it is, without them (`'HH24:MI "UTC"'`)
+            fmt.set("this", re.sub(r'"([^"]*)"', lambda m: m.group(1).replace("%", "%%"), fmt.name))
+        if isinstance(fmt, exp.Literal) and _FRACTION.search(fmt.name):
+            pieces, at = [], 0
+            for m in _FRACTION.finditer(fmt.name):
+                if m.start() > at:
+                    part = fmt.name[at:m.start()]
+                    pieces.append(exp.TimeToStr(this=written.this.copy(), format=exp.Literal.string(part)) if "%" in part
+                                  else exp.Literal.string(part))
+                width = _FRACTION_WIDTHS[m.group(0)]
+                if width:
+                    pieces.append(exp.Substring(this=_fn("_sf_ns9", written.this.copy()), start=exp.Literal.number(1),
+                                                length=exp.Literal.number(width)))
+                at = m.end()
+            if at < len(fmt.name):
+                part = fmt.name[at:]
+                pieces.append(exp.TimeToStr(this=written.this.copy(), format=exp.Literal.string(part)) if "%" in part
+                              else exp.Literal.string(part))
+            out = pieces[0] if pieces else exp.Literal.string("")
+            for piece in pieces[1:]:
+                out = exp.DPipe(this=out, expression=piece)
+            written.replace(exp.paren(out))
     _windows_without_errors(transformed)
     _cased_twins(transformed)
     _undefined_in_arrays(transformed)

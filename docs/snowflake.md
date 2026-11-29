@@ -41,8 +41,11 @@ It does not hang and it does not pass silently.
   Snowflake's.
 - **`APPROX_PERCENTILE` over tens of thousands of values** is close to Snowflake's rather than equal: Snowflake builds
   parts of its t-digest in parallel and merges them. Below that the state and the answers are Snowflake's.
-- **The account's time zone is UTC** (Snowflake's default is `America/Los_Angeles`); `ALTER SESSION SET TIMEZONE`
-  changes it for the session as on Snowflake.
+- **The account's time zone is UTC** (Snowflake's default is `America/Los_Angeles`) unless the spec names yours:
+  `account: {parameters: {TIMEZONE: America/New_York}}`. `ALTER SESSION SET TIMEZONE` changes it for the session as on
+  Snowflake.
+- **Timestamps are held to the microsecond.** A value with nanoseconds keeps six digits of them (`FF9` writes the last
+  three as 0); `DATEADD(nanosecond, ...)` on a `TIMESTAMP_NTZ` keeps all nine.
 - **Where Snowflake leaves an order undefined** (`LISTAGG` without `ORDER BY`, ties in a window) the two engines pick
   differently.
 - **Time travel keeps history only for tables read with `AT` or `BEFORE`** (from that statement on), or listed under

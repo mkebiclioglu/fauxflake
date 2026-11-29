@@ -991,3 +991,25 @@ $$""")
     assert run("select sum_squared(column1) from values (1), (2), (3)") == [(14,)]
     assert run("select column2, sum_squared(column1) from values (1, 'a'), (2, 'a'), (3, 'b') group by column2 order by 1") == \
         [("a", 5), ("b", 9)]
+
+
+def test_the_accounts_time_zone_is_every_sessions_until_one_sets_its_own(emu):
+    import snowflake.connector
+
+    from fauxflake import account
+
+    account.load(emu, {"parameters": {"TIMEZONE": "America/New_York"}})
+    try:
+        emu.ensure_database("ANALYTICS", "CI")
+        conn = snowflake.connector.connect(**emu.connect_kwargs(database="ANALYTICS", schema="CI"))
+        cur = conn.cursor()
+        local = "select '2025-01-01 12:00:00 +00:00'::timestamp_tz::timestamp_ltz::varchar, hour('2025-07-01 12:00:00 +00:00'::timestamp_tz::timestamp_ltz)"
+        assert cur.execute(local).fetchone() == ("2025-01-01 07:00:00.000 -0500", 8)
+        assert [r[1:4] for r in cur.execute("show parameters like 'TIMEZONE'").fetchall()] == [
+            ("America/New_York", "America/Los_Angeles", "ACCOUNT")]
+        cur.execute("alter session set timezone = 'UTC'")  # a session's own setting comes first
+        assert cur.execute(local).fetchone() == ("2025-01-01 12:00:00.000 Z", 12)
+        conn.close()
+    finally:
+        account.load(emu, {})
+    assert account.ZONE[0] == "UTC"

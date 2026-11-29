@@ -94,7 +94,7 @@ range (`p: [0, 1], v: [18, 90]`). `fauxflake profile` measures these points from
 | `udfs` | stand-ins, in DuckDB SQL, for functions that exist only in your account |
 | `locations` | cloud storage prefixes that `COPY INTO` reads from a local directory instead: `{"s3://bucket/x": ./fixtures/x}` |
 | `time_travel` | tables whose earlier states are kept from the first statement, for `AT` and `BEFORE` |
-| `account` | what the account holds, as `SHOW` lists it: `warehouses`, `resource_monitors`, `network_policies`, `users`, `roles`..., each a list of objects (`{name: transforming, warehouse_size: medium}`), and `parameters` |
+| `account` | what the account holds, as `SHOW` lists it: `warehouses`, `resource_monitors`, `network_policies`, `users`, `roles`..., each a list of objects (`{name: transforming, warehouse_size: medium}`), and `parameters` (`TIMEZONE: America/New_York` is the clock of every session that does not set its own) |
 | `dbt` | `database`, `target` (the name `target.name` sees), `role`, `env` (placeholders for environment variables), `expected_failures`, `first` (dbt commands run before each build, such as `[seed]`) |
 
 ## Table keys

@@ -224,10 +224,15 @@ def _mirrored(duck) -> bool:  # noqa: ANN001
     return duck.execute(f"select count(*) from {ACCOUNT} where kind = '_mirrored'").fetchone()[0] > 0
 
 
+ZONE = ["UTC"]  # the account's TIMEZONE: the clock of every session that has not set its own
+
+
 def set_parameter(duck, scope: str, obj: str, key: str, value) -> None:  # noqa: ANN001
     duck.execute(f"delete from {PARAMETERS} where scope = ? and object = ? and key = ?", [scope, obj, key])
     if value is not None:
         duck.execute(f"insert into {PARAMETERS} values (?, ?, ?, ?)", [scope, obj, key, _text(value)])
+    if scope == "account" and key.upper() == "TIMEZONE":  # (`account: parameters: {TIMEZONE: America/New_York}`)
+        ZONE[0] = str(value) if value else "UTC"
 
 
 def load(emu, account: dict | None) -> None:  # noqa: ANN001
@@ -237,6 +242,7 @@ def load(emu, account: dict | None) -> None:  # noqa: ANN001
     duck = emu.duck
     for statement in SETUP:
         duck.execute(statement)
+    ZONE[0] = "UTC"  # (until the spec's parameters say otherwise, below)
     duck.execute(f"delete from {ACCOUNT} where kind like '%' and fields->>'_from_spec' = 'true'")
     duck.execute(f"delete from {PARAMETERS} where object = '_spec'")
     duck.execute(f"delete from {ACCOUNT} where kind = '_roles'")
@@ -692,7 +698,9 @@ def _show_parameters(cursor, original, m):  # noqa: ANN001, ANN202
 def _session_values(cursor) -> dict:  # noqa: ANN001
     """The parameters this session has set (the emulator's own clock runs in UTC, as `fauxflake parity` has Snowflake's)."""
     values = dict(getattr(cursor._conn, "_fx_session_params", {}))
-    values["TIMEZONE"] = getattr(cursor._conn, "_fx_timezone", "UTC")
+    if getattr(cursor._conn, "_fx_timezone", None) or ZONE[0].upper() == "UTC":
+        values["TIMEZONE"] = getattr(cursor._conn, "_fx_timezone", None) or "UTC"
+    # (else the account's, as it was set on the account)
     tag = getattr(cursor._conn, "_fx_query_tag", "")
     if tag:
         values["QUERY_TAG"] = tag

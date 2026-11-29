@@ -341,7 +341,7 @@ def _session_zone(cursor, command) -> None:  # noqa: ANN001
                 from snowflake.connector.errors import ProgrammingError
                 raise ProgrammingError(msg=f"Invalid value [{zone}] for parameter 'TIMEZONE'", errno=1008, sqlstate="22023") from e
             cursor._conn._fx_timezone = zone
-    zone = getattr(cursor._conn, "_fx_timezone", "UTC")
+    zone = getattr(cursor._conn, "_fx_timezone", None) or account.ZONE[0]  # (the account's, until the session sets one)
     semantics.SESSION_ZONE[0] = zone
     if _ZONES.get(id(cursor._duck_conn), "UTC") != zone:
         try:
@@ -1052,6 +1052,28 @@ def _vectors_described(describe):  # noqa: ANN001, ANN202
     return described_with_vectors
 
 
+def _timestamp_struct(ts):  # noqa: ANN001, ANN202
+    """A timestamp column as Snowflake sends it: seconds, nanoseconds and (for one with a zone) the offset. Whatever unit
+    DuckDB holds it in: DATEADD(nanosecond, ...) gives one in nanoseconds, which fakesnow read as microseconds (a year in
+    the tens of thousands)."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    if isinstance(ts, pa.ChunkedArray):
+        ts = ts.combine_chunks()
+    per_second = {"s": 1, "ms": 1_000, "us": 1_000_000, "ns": 1_000_000_000}[ts.type.unit]
+    whole = pc.floor_temporal(ts, unit="second").cast(pa.int64())
+    epoch = pc.divide(whole, per_second) if per_second > 1 else whole
+    # (the nanoseconds within the second, exactly: what is left of the count once the whole seconds are taken out)
+    fraction = pc.multiply(pc.subtract(ts.cast(pa.int64()), whole), 1_000_000_000 // per_second).cast(pa.int32())
+    fields = [pa.field("epoch", nullable=False, type=pa.int64()), pa.field("fraction", nullable=False, type=pa.int32())]
+    arrays = [epoch, fraction]
+    if ts.type.tz:
+        arrays.append(pa.array([1440] * len(ts), type=pa.int32()))
+        fields.append(pa.field("timezone", nullable=False, type=pa.int32()))
+    return pa.StructArray.from_arrays(arrays=arrays, fields=fields)
+
+
 def _patch_fakesnow() -> None:
     global _patched
     if _patched:
@@ -1061,6 +1083,9 @@ def _patch_fakesnow() -> None:
     import fakesnow.macros as _macros
 
     _patch_information_schema()
+    import fakesnow.arrow as _arrow
+
+    _arrow.timestamp_to_sf_struct = _timestamp_struct  # (fakesnow's counts every timestamp in microseconds)
     _macros.FS_TO_TIMESTAMP = _Template(_TO_TIMESTAMP)  # (fakesnow's casts a number to BIGINT first: 0.023 s became 0)
     # FLATTEN numbers each element by its own place in the list (the lambda's second argument): fakesnow's
     # row_number() OVER () keeps no order, and over a large table run in parallel an element took another's INDEX
@@ -1414,7 +1439,8 @@ def _patch_fakesnow() -> None:
         """A DML statement's counts, in the reply as Snowflake gives them (`stats`: the connector's cursor.stats)."""
         try:
             conn = server.sessions.get(server.to_token(request))
-            stats, zone = getattr(conn, "_fx_stats", None), getattr(conn, "_fx_timezone", None)
+            stats = getattr(conn, "_fx_stats", None)
+            zone = getattr(conn, "_fx_timezone", None) or (account.ZONE[0] if account.ZONE[0].upper() != "UTC" else None)
             if not stats and not zone:
                 return response
             body = json.loads(response.body)
