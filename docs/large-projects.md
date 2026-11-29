@@ -18,9 +18,10 @@ fauxflake init --select "+dim_customers"    # a first spec, fitted on one corner
 ```
 
 `--select` takes dbt's own selector syntax (it is resolved by `dbt ls`), as many as you like. The models it picks are
-fitted together with everything they read, so each has its inputs; only the source tables those read are generated,
-and each build round builds only them (and the tests whose every input is among them). The rest of the spec is kept
-as it is.
+fitted together with everything they read, so each has its inputs: only those are compiled, only the source tables
+they read are generated, and each build round builds only them (and the tests whose every input is among them). The
+rest of the spec is kept as it is. (`init --select` still reads the whole project once, to write a spec for every
+source, and fits only the part.)
 
 On jaffle-shop, `fit --select orders+` builds 8 of the 13 models in three seconds. On a large project it is the
 difference between an hour a round and a minute: fix what a part of the project needs, then let one full `fit`

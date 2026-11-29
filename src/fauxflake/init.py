@@ -3794,7 +3794,10 @@ def update_spec(project, path: Path, database: str, emu, log=print, select: list
     files = specfile.SpecFiles(path)
     header, spec = files.header, files.raw
     provide_env(project)
-    manifest = project.compile()
+    scope = _scope(project, select) if select else None
+    # (with --select, only that part of the project is read and compiled: on a project of thousands of models,
+    # compiling the rest is most of the time)
+    manifest = project.compile(only=_compiled(project, scope)) if scope else project.compile()
     seeded_sources(project, manifest, emu)  # as `init` does: the seeds' hooks (and the run's own) create what they create
     analysis = analyse(manifest, database)
     added: list[str] = []
@@ -3824,7 +3827,7 @@ def update_spec(project, path: Path, database: str, emu, log=print, select: list
     if rekeyed:
         notes.append(f"a table's own id had become a reference to another; keyed by it again, as the project's SQL says: {', '.join(rekeyed[:12])}"
                      f"{' ...' if len(rekeyed) > 12 else ''}.")
-    return notes + _fit(project, path, database, emu, manifest, analysis, log, select)
+    return notes + _fit(project, path, database, emu, manifest, analysis, log, select, scope)
 
 
 def rekey(tables: dict, analysis: Analysis) -> list[str]:
@@ -3879,23 +3882,42 @@ class SelectsNothing(ValueError):
     """`--select` chose nothing to fit."""
 
 
+def _scope(project, select: list[str]) -> set[str]:  # noqa: ANN001
+    """The nodes `--select` picks, with everything they read, so that each has its inputs (from the manifest `dbt ls`
+    leaves behind: nothing is compiled)."""
+    import json
+
+    picked = project.select(select)
+    if not picked:
+        raise SelectsNothing(f"--select {' '.join(select)} selects no model, snapshot or seed")
+    nodes = json.loads((project.target_path / "manifest.json").read_text())["nodes"]
+    stack = list(picked)
+    while stack:
+        for parent in (nodes.get(stack.pop()) or {}).get("depends_on", {}).get("nodes", []):
+            if parent in nodes and parent not in picked:
+                picked.add(parent)
+                stack.append(parent)
+    return picked
+
+
+def _compiled(project, scope: set[str]) -> list[str]:  # noqa: ANN001
+    """The models and snapshots of a scope, by name, as `dbt compile --select` takes them."""
+    import json
+
+    nodes = json.loads((project.target_path / "manifest.json").read_text())["nodes"]
+    return sorted({nodes[uid]["name"] for uid in scope if uid in nodes and nodes[uid]["resource_type"] in ("model", "snapshot")}) \
+        or ["resource_type:model"]
+
+
 def _fit(project, path: Path, database: str, emu, manifest: dict, analysis: Analysis, log,  # noqa: ANN001
-         select: list[str] | None = None) -> list[str]:
+         select: list[str] | None = None, scope: set[str] | None = None) -> list[str]:
     from . import objects
     from .fit import Fitter
 
     fitter = Fitter(emu, path, log, bounds=analysis.bounds, homes=_homes(project, path, manifest))
     models = [n for n in manifest["nodes"].values() if n["resource_type"] == "model"]
     if select:
-        picked = project.select(select)
-        if not picked:
-            raise SelectsNothing(f"--select {' '.join(select)} selects no model, snapshot or seed")
-        stack = list(picked)  # and everything they read, so that each has its inputs
-        while stack:
-            for parent in (manifest["nodes"].get(stack.pop()) or {}).get("depends_on", {}).get("nodes", []):
-                if parent in manifest["nodes"] and parent not in picked:
-                    picked.add(parent)
-                    stack.append(parent)
+        picked = scope or _scope(project, select)
         fitter.set_scope(manifest, picked)
         models = [n for n in models if n["unique_id"] in picked]
         log(f"--select: {len(picked)} node(s) with what they read, {len(fitter.scope_tables)} source table(s) generated")
@@ -3910,7 +3932,7 @@ def _fit(project, path: Path, database: str, emu, manifest: dict, analysis: Anal
         # models whose Jinja inspects the warehouse (dbt_utils.star, union_relations, get_column_values)
         # compile differently, or only at all, once the relations they look at exist: they do now
         before, known = len(failures), len(fitter.learned)
-        manifest = project.compile()
+        manifest = project.compile(only=_compiled(project, fitter.scope)) if getattr(fitter, "scope", None) else project.compile()
         models = [n for n in manifest["nodes"].values() if n["resource_type"] == "model"
                   and n["unique_id"] in (getattr(fitter, "scope", None) or {n["unique_id"]})]
         failures = fitter.learn_from_models(manifest, database)

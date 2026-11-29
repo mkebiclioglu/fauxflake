@@ -215,7 +215,7 @@ class DbtProject:
             if all(re.fullmatch(r"[\w$]+", n) for n in names):  # skips names dbt has not rendered yet
                 emulator.CURRENT.ensure_database(*names)
 
-    def build_prior(self, existing, schema: str = "CI") -> int:  # noqa: ANN001
+    def build_prior(self, existing, schema: str = "CI", within: set[str] | None = None) -> int:  # noqa: ANN001
         """Relations the project reads by a written-out name (not through ref()) and builds itself hold,
         in production, what the last run left. dbt sees no dependency there, so on an empty warehouse
         the reader can run first and find nothing. They are built once before the real build, with all
@@ -230,8 +230,9 @@ class DbtProject:
         if not path.exists():
             return 0
         nodes = json.loads(path.read_text())["nodes"]
-        owners = sorted(n["name"] for n in nodes.values() if n.get("resource_type") in ("model", "snapshot")
-                        and str(n.get("relation_name") or "").replace('"', "").upper() in existing)
+        owners = sorted(n["name"] for uid, n in nodes.items() if n.get("resource_type") in ("model", "snapshot")
+                        and str(n.get("relation_name") or "").replace('"', "").upper() in existing
+                        and (within is None or uid in within))  # (`fit --select`: only those it builds)
         if owners:
             self.invoke(["build", "--select", *[f"+{name}" for name in owners], "--exclude-resource-type", "test", "unit_test"],
                         schema=schema, silent=True)
@@ -304,9 +305,10 @@ class DbtProject:
         self.last_error = "\n".join(r.error for r in (first, tested) if r.error)
         return first.success and tested.success
 
-    def compile(self) -> dict:
+    def compile(self, only: list[str] | None = None) -> dict:
         """Compile every model that compiles and return the manifest with their SQL. A model whose
-        Jinja needs relations that do not exist yet fails alone instead of stopping the rest."""
+        Jinja needs relations that do not exist yet fails alone instead of stopping the rest. `only`: these models and
+        snapshots, by name, and no others (`fit --select` on a large project)."""
         os.environ["FAUXFLAKE_SCHEMA"] = "CI"
         os.environ.setdefault("DBT_SEND_ANONYMOUS_USAGE_STATS", "false")
         if self._local and not self._databases_ready and engine() == 2:
@@ -322,7 +324,8 @@ class DbtProject:
                 CompileTask, "_mark_dependent_errors", saved[1])
         try:
             result = run_dbt([
-                "--no-version-check", "--log-level", "none", "compile", "--select", "resource_type:model", "resource_type:snapshot",
+                "--no-version-check", "--log-level", "none", "compile", "--select",
+                *(only or ["resource_type:model", "resource_type:snapshot"]),
                 "--project-dir", str(self.dir), "--profiles-dir", str(self.profiles_dir), "--target", self.target,
                 "--target-path", str(self.target_path)], echo=False)
         finally:

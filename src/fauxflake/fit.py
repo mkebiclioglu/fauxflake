@@ -4015,7 +4015,7 @@ class Fitter:
             if fresh:
                 selected = []
             if fresh:
-                project.build_prior(self.existing)
+                project.build_prior(self.existing, within=self.scope)
             else:
                 # a model that failed and reads its own table: what the round before left of it has the columns of
                 # then. It starts again from the empty relation, which has the ones learned since.

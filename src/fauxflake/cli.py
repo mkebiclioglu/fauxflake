@@ -113,9 +113,37 @@ def build(spec_path, project_dir, scale, history, db_path, keep, dbt_args):
             click.echo(f"built {prior} relation(s) the project reads by name before building them, as a warehouse that has run before holds them")
         ok = project.invoke(["build", *dbt_args])
     if not ok:
+        _why_skipped(Path(project_dir) / "target" / "emulator" / "run_results.json", spec_path)
         click.echo("\nto look at the data behind a failure: " + ("fauxflake query \"select ...\"" if keep else
                    "run again with --keep, then fauxflake query \"select ...\" (or --model <name>)"), err=True)
     sys.exit(0 if ok else 1)
+
+
+def _why_skipped(results_path: Path, spec_path: str) -> None:
+    """After a build that failed only because tests did: say so, since dbt skips everything after a failing test and the
+    count of skipped nodes reads like a broken project. A test about production data fails on generated data."""
+    try:
+        results = json.loads(results_path.read_text())["results"]
+    except (OSError, ValueError, KeyError):
+        return
+    def kind(r: dict) -> str:
+        return str(r.get("unique_id", "")).split(".", 1)[0]
+    status = lambda r: str(r.get("status", "")).lower().rsplit(".", 1)[-1]  # noqa: E731 - ("RunStatus.Error" in dbt-core)
+    broken = [r for r in results if kind(r) in ("model", "seed", "snapshot") and status(r) == "error"]
+    failed = [r["unique_id"].split(".")[2] for r in results if kind(r) in ("test", "unit_test") and status(r) in ("fail", "error")]
+    try:  # (dbt 2.0 lists an ephemeral model, built into the others, as skipped)
+        nodes = json.loads((results_path.parent / "manifest.json").read_text())["nodes"]
+    except (OSError, ValueError, KeyError):
+        nodes = {}
+    ephemeral = {uid for uid, n in nodes.items() if (n.get("config") or {}).get("materialized") == "ephemeral"}
+    skipped = sum(1 for r in results if status(r) == "skipped" and r.get("unique_id") not in ephemeral)
+    if broken or not failed:
+        return
+    click.echo(f"\nevery model that ran built; {len(failed)} test(s) failed, and dbt skipped the {skipped} node(s) after them."
+               if skipped else f"\nevery model built; {len(failed)} test(s) failed.", err=True)
+    click.echo("A test that states a fact about production data (a row count, a value that must appear) fails on generated data. "
+               f"Teach the spec the rule, or list the test under dbt.expected_failures in {spec_path} to leave it out of the build: "
+               + ", ".join(failed[:5]) + (" ..." if len(failed) > 5 else ""), err=True)
 
 
 @main.command(name="dbt", context_settings={"ignore_unknown_options": True})
