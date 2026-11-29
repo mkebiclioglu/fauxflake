@@ -734,6 +734,9 @@ def init(spec_path, project_dir, database, force, fit, fit_tests, select, split)
                f"{sum(len(t.columns) for t in spec.tables.values())} columns")
     for note in notes:
         click.echo(f"  note: {note}")
+    if len(spec.tables) > 100 and not split:
+        click.echo(f"  note: {len(spec.tables)} source tables in one file: `fauxflake fit --split` keeps them in a fauxflake/ "
+                   "folder, a file to each dbt source, and `fit --select` fits a part of the project at a time")
     click.echo("next: fauxflake build")
 
 
