@@ -1579,6 +1579,12 @@ def scan_model(sql: str, sources: dict[str, SourceUse],
             outputs = {**next(iter(renames.values())), **outputs}
             if paths_out:
                 outputs[_PATHS] = paths_out
+            if "*" in outputs:
+                # `select md5(...) as snapshot_id, * from spined`: what it writes beside the star is not the source's
+                # either (it has no lineage of its own to say so)
+                through, extra = outputs["*"]
+                beside = {q.alias_or_name.upper() for q in select.expressions if q not in stars} - set(outputs)
+                outputs["*"] = (through, "|".join(sorted({*filter(None, extra.split("|")), *beside})))
         else:
             # `select base.*, other.x from base join other ...`: everything known of `base` passes through
             for star in stars:
@@ -2530,14 +2536,17 @@ def analyse(manifest: dict, database: str) -> Analysis:
             # `select * from source` with `unique_key='id', updated_at='modified'` in the snapshot's config: dbt reads
             # those columns of the source, though the snapshot's SQL does not name them
             config, source = node.get("config") or {}, uses[outputs[uid]["*"][0]]
+            # (not those the snapshot writes itself beside the star: `md5(a || b) as unique_id, *`)
+            written = {c.upper() for c in outputs[uid]["*"][1].split("|") if c}
+            own = lambda name: isinstance(name, str) and re.fullmatch(r"\w+", name) and name.upper() not in written  # noqa: E731
             listed = config.get("check_cols") if isinstance(config.get("check_cols"), list) else []
             keys = config.get("unique_key") if isinstance(config.get("unique_key"), list) else [config.get("unique_key")]
             for name in [*keys, *listed]:
-                if isinstance(name, str) and re.fullmatch(r"\w+", name):
+                if own(name):
                     source.add(name)
-            if len(keys) == 1 and isinstance(keys[0], str) and re.fullmatch(r"\w+", keys[0]):
+            if len(keys) == 1 and own(keys[0]):
                 source.one_each.add(keys[0].upper())  # (the snapshot is of one row for each: the key names it alone)
-            if isinstance(config.get("updated_at"), str) and re.fullmatch(r"\w+", config["updated_at"]):
+            if own(config.get("updated_at")):
                 source.add(config["updated_at"], "TIMESTAMP")
         if node.get("relation_name"):
             by_relation[node["relation_name"].replace('"', "").upper()] = outputs[uid]

@@ -919,6 +919,26 @@ def test_a_snapshots_config_names_columns_of_the_source_it_selects_whole():
     assert "UNIQUE_KEY" in columns and columns["DATE_LAST_MODIFIED_GMT"]["gen"] in ("time_offset", "updated_at", "event_time")
 
 
+def test_a_snapshot_key_written_beside_the_star_is_not_the_sources():
+    from fauxflake.init import build_spec
+
+    # GitLab's sheetload_kpi_status_snapshots: the key and updated_at the config names are written by the snapshot itself
+    manifest = {
+        "sources": {"source.p.s.kpi": {"database": "RAW", "schema": "S", "name": "kpi", "identifier": "kpi", "columns": {}}},
+        "nodes": {
+            "snapshot.p.kpi_snapshots": {
+                "resource_type": "snapshot", "depends_on": {"nodes": []}, "relation_name": "A.SNAPSHOTS.KPI_SNAPSHOTS",
+                "config": {"strategy": "timestamp", "unique_key": "unique_id", "updated_at": "updated_at"},
+                "compiled_code": "select md5(kpi_grouping || kpi) as unique_id, *, _updated_at::number::timestamp as updated_at from raw.s.kpi"},
+            "model.p.kpis": {
+                "resource_type": "model", "depends_on": {"nodes": ["snapshot.p.kpi_snapshots"]}, "relation_name": "A.B.KPIS",
+                "compiled_code": "select unique_id, kpi, updated_at from a.snapshots.kpi_snapshots"}},
+    }
+    columns = build_spec(manifest, "A")[0]["tables"]["RAW.S.KPI"]["columns"]
+    assert {"KPI_GROUPING", "KPI", "_UPDATED_AT"} <= set(columns)
+    assert not {"UNIQUE_ID", "UPDATED_AT"} & set(columns)
+
+
 def test_the_columns_dbt_writes_into_a_snapshot_are_not_its_sources():
     from fauxflake.init import build_spec
 
@@ -1830,3 +1850,30 @@ def test_a_silent_dbt_2_command_is_a_quiet_one_and_its_missing_variable_is_read(
     assert (found.group(1) or found.group(2)) == "RAW_DB"
     monkeypatch.setattr(dbt, "engine", lambda: 1)
     assert dbt._for_engine(["--log-level", "none", "build"]) == ["--log-level", "none", "build"]
+
+
+def test_a_key_hashed_beside_the_star_of_a_cte_chain_is_not_the_sources():
+    from fauxflake.init import build_spec
+
+    # GitLab's rpt_event_xmau_metric_monthly_snapshot_model: a snapshot kept as a source, spread over dates, then a
+    # surrogate key written beside `*`; a `unique` test names that key
+    sql = """with dates as (select * from a.b.dim_date),
+    snap as (select * from load.snapshots.rpt_snapshot),
+    spined as (select dates.date_id as snapshot_id, snap.* from snap join dates on dates.date_actual >= snap.dbt_valid_from),
+    final as (select md5(snapshot_id || '-' || metric_id) as metric_snapshot_id, * from spined)
+    select * from final"""
+    manifest = {
+        "sources": {"source.p.s.rpt": {"database": "LOAD", "schema": "SNAPSHOTS", "name": "rpt_snapshot",
+                                       "identifier": "rpt_snapshot", "columns": {}}},
+        "nodes": {
+            "model.p.dim_date": {"resource_type": "model", "depends_on": {"nodes": []}, "relation_name": "A.B.DIM_DATE",
+                                 "config": {"materialized": "table"}, "compiled_code": "select 1 as date_id, current_date as date_actual"},
+            "model.p.snap_model": {"resource_type": "model", "depends_on": {"nodes": ["source.p.s.rpt", "model.p.dim_date"]},
+                                   "relation_name": "A.B.SNAP_MODEL", "config": {"materialized": "table"}, "compiled_code": sql},
+            "test.p.unique_snap_model_id": {
+                "resource_type": "test", "depends_on": {"nodes": ["model.p.snap_model"]}, "attached_node": "model.p.snap_model",
+                "column_name": "metric_snapshot_id", "config": {},
+                "test_metadata": {"name": "unique", "kwargs": {"column_name": "metric_snapshot_id"}}}},
+    }
+    columns = build_spec(manifest, "A")[0]["tables"]["LOAD.SNAPSHOTS.RPT_SNAPSHOT"]["columns"]
+    assert "METRIC_ID" in columns and "METRIC_SNAPSHOT_ID" not in columns

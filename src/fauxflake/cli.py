@@ -519,6 +519,18 @@ def repro(project_dir, db_path, out, rows, model):
             stack += parent["depends_on"]["nodes"]
         else:
             reads.add(name(parent))
+    # and the tables the SQL names itself: its own (an incremental model reads what it built before), and those a
+    # model reads by a written-out name, which dbt does not list
+    named = set()
+    try:
+        import sqlglot
+        from sqlglot import exp
+
+        for table in sqlglot.parse_one(compiled.read_text(), dialect="snowflake").find_all(exp.Table):
+            if table.catalog and table.db:
+                named.add(f"{table.catalog}.{table.db}.{table.name}".upper())
+    except Exception:  # noqa: BLE001, S110 - SQL sqlglot cannot read: what dbt lists is still copied
+        pass
     target = Path(out or Path(project_dir) / "repro" / model)
     shutil.rmtree(target / "warehouse", ignore_errors=True)
     (target / "warehouse").mkdir(parents=True)
@@ -530,7 +542,9 @@ def repro(project_dir, db_path, out, rows, model):
     with emulator.serve(db_path=str(db_path), keep=True) as emu:
         for file in db_path.glob("*.db"):
             emu.ensure_database(file.stem, "PUBLIC")
-        for fq in sorted(reads):
+        there = {".".join(r).upper() for r in emu.duck.execute(
+            "select table_catalog, table_schema, table_name from information_schema.tables").fetchall()}
+        for fq in sorted(reads | (named & there)):
             db, schema, table = fq.split(".")
             alias = f"repro_{db}".lower()
             if alias not in {r[0] for r in emu.duck.execute("select database_name from duckdb_databases()").fetchall()}:
