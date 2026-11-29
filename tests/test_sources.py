@@ -91,3 +91,26 @@ def test_attributes_follow_their_id(emu, tmp_path):
         select count(distinct AUTHOR_ID), count(distinct AUTHOR_USERNAME), count(distinct (AUTHOR_ID, AUTHOR_USERNAME)),
                count(distinct (AUTHOR_ID, AUTHOR_TIER)), count(distinct TITLE) from RAW.GH.ISSUES""").fetchone()
     assert authors == names == pairs == tiers and 40 < authors <= 50 and titles == 4000
+
+
+def test_check_passes_a_spec_for_a_source_read_only_with_star_beside_a_model_that_needs_data_to_compile(tmp_path):
+    from click.testing import CliRunner
+
+    from fauxflake.cli import main
+
+    (tmp_path / "models").mkdir()
+    (tmp_path / "dbt_project.yml").write_text("name: p\nprofile: p\nversion: '1.0.0'\nconfig-version: 2\n")
+    (tmp_path / "models" / "sources.yml").write_text(
+        "version: 2\nsources:\n  - name: shop\n    database: RAW\n    schema: SHOP\n    tables:\n      - name: things\n")
+    (tmp_path / "models" / "every_thing.sql").write_text("select * from {{ source('shop', 'things') }}\n")
+    # (its Jinja reads a table only production has: it fails to compile here, alone)
+    (tmp_path / "models" / "latest.sql").write_text(
+        "{% if execute %}{% set r = run_query('select max(id) from RAW.SHOP.NOWHERE') %}{% endif %}\nselect 1 as one\n")
+    spec = tmp_path / "fauxflake.yml"
+    spec.write_text("seed: 1\nstart: 2025-01-01\ndbt: {database: ANALYTICS}\ntables:\n  RAW.SHOP.THINGS:\n"
+                    "    volume: {rows_per_day: 10}\n    columns:\n      ID: {gen: sequence}\n      _LOADED_AT: {gen: loaded_at}\n")
+    out = CliRunner().invoke(main, ["check", "--project-dir", str(tmp_path), "--spec", str(spec)])
+    assert out.exit_code == 0 and out.output.strip().endswith("0 problems"), out.output
+    spec.write_text(spec.read_text().replace("      _LOADED_AT: {gen: loaded_at}\n", ""))
+    out = CliRunner().invoke(main, ["check", "--project-dir", str(tmp_path), "--spec", str(spec)])
+    assert out.exit_code == 0, out.output  # (what `select *` reads is learned by running the model, not told here)

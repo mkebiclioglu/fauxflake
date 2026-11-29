@@ -689,8 +689,6 @@ def dev(spec_path, project_dir, scale, history, db_path, keep):
 @click.option("--project-dir", default=".", show_default=True)
 def check(spec_path, project_dir):
     """Verify the spec still covers every source column the project reads."""
-    import json
-
     from .dbt import DbtProject, emulator_output
     from .emulator import serve
     from .init import check as find_problems
@@ -700,8 +698,7 @@ def check(spec_path, project_dir):
     database = spec.dbt.get("database", "ANALYTICS")
     with serve() as emu:
         project = DbtProject(project_dir, emulator_output(emu.port, database))
-        project.invoke(["compile"], quiet=True)
-        manifest = json.loads((project.target_path / "manifest.json").read_text())
+        manifest = project.compile()  # (a model whose Jinja needs data to compile fails alone, as in `init`)
         unknown = [name for name in unknown_functions(manifest, emu) if name not in spec.udfs]
     problems = find_problems(manifest, spec, database)
     problems += [f"{name}(): not a function the emulator knows, add a stand-in under `udfs` in the spec" for name in unknown]

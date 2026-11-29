@@ -3907,6 +3907,8 @@ def check(manifest: dict, spec, database: str) -> list[str]:
         if have is None:
             problems.append(f"{name}: used by the project, missing from the spec")
             continue
+        if set(table["columns"]) == {"_LOADED_AT"} and have.columns:
+            continue  # (read only with `select *`, or by models whose Jinja needs data to compile: what it holds is learned by running them)
         for col in table["columns"]:
             if col not in have.columns:
                 problems.append(f"{name}.{col}: used by the project, missing from the spec")
