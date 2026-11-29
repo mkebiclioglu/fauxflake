@@ -1,0 +1,85 @@
+site_name: fauxflake
+site_description: Your dbt-on-Snowflake project, built and tested on your laptop and in CI, with no Snowflake.
+site_url: https://mkebiclioglu.github.io/fauxflake/
+repo_url: https://github.com/mkebiclioglu/fauxflake
+repo_name: mkebiclioglu/fauxflake
+edit_uri: edit/main/docs/
+copyright: MIT licensed. Not affiliated with Snowflake Inc. or dbt Labs.
+
+theme:
+  name: material
+  icon:
+    repo: fontawesome/brands/github
+    logo: material/database-check-outline
+  favicon: assets/favicon.svg
+  font:
+    text: Inter
+    code: JetBrains Mono
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle: {icon: material/weather-night, name: Dark mode}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle: {icon: material/weather-sunny, name: Light mode}
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - navigation.indexes
+    - search.highlight
+    - search.suggest
+    - content.code.copy
+    - content.tabs.link
+    - toc.follow
+
+nav:
+  - Home: index.md
+  - Try it: demo.md
+  - Guide:
+      - Get started: getting-started.md
+      - Commands: commands.md
+      - In CI: ci.md
+      - Large projects: large-projects.md
+  - Spec reference: spec.md
+  - Snowflake coverage: snowflake.md
+  - Results: results.md
+  - Development: development.md
+
+extra_css:
+  - assets/site.css
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - footnotes
+  - def_list
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+exclude_docs: |
+  demo/shims/
+  __pycache__/
+
+validation:
+  links:
+    absolute_links: relative_to_docs

@@ -10,3 +10,5 @@ dbt_packages/
 .user.yml
 .tmp/
 dbt_internal_packages/
+docs/demo/dist/
+site/

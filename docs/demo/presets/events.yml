@@ -1,0 +1,20 @@
+# Clickstream events with a JSON payload. Change anything, then press Generate.
+seed: 7
+start: '2025-03-01'
+history: 14
+tables:
+  RAW.APP.EVENTS:
+    volume: {rows_per_day: 1500}
+    columns:
+      EVENT_ID: {gen: hash_id}
+      USER_ID: {gen: pool, size: 300, numeric: true}
+      EVENT_TYPE: {gen: categorical, values: {page_view: 0.7, add_to_cart: 0.18, checkout: 0.08, purchase: 0.04}}
+      PAYLOAD:
+        gen: object
+        fields:
+          device: {gen: categorical, values: {ios: 0.4, android: 0.35, web: 0.25}}
+          app_version: {gen: pool, size: 12, dotted: true}
+          items: {gen: array, values: [tee, mug, cap, socks, hoodie]}
+          referrer: {gen: template, template: 'https://ref{n}.example.com/path', null_rate: 0.6}
+      IP: {gen: ip}
+      OCCURRED_AT: {gen: event_time}

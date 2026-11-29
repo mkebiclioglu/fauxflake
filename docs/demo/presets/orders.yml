@@ -1,0 +1,19 @@
+# One source table. Change anything, then press Generate.
+# Every key is explained in the spec reference.
+seed: 42
+start: '2025-01-01'
+history: 30                 # days of data, ending "today"
+tables:
+  RAW.SHOP.ORDERS:
+    volume: {rows_per_day: 400, weekly: [0.9, 0.95, 1, 1, 1.15, 1.3, 1.2]}
+    # how long after it happens a row lands: half within a minute, a few take two days
+    lateness: {p: [0, 0.5, 0.99, 1], seconds: [5, 60, 3600, 172800]}
+    columns:
+      ORDER_ID: {gen: sequence}
+      CUSTOMER_ID: {gen: pool, size: 500, numeric: true}
+      STATUS: {gen: categorical, values: {placed: 0.15, shipped: 0.45, delivered: 0.35, returned: 0.05}}
+      CHANNEL: {gen: categorical, values: {web: 0.58, app: 0.37, store: 0.05}, null_rate: 0.02}
+      AMOUNT: {gen: dist, type: 'NUMBER(12,2)', p: [0, 0.25, 0.5, 0.75, 0.95, 1], v: [2, 18, 39, 74, 180, 2000]}
+      COUPON: {gen: template, template: 'SAVE{n}', null_rate: 0.8}
+      ORDERED_AT: {gen: event_time}
+      _LOADED_AT: {gen: loaded_at}
