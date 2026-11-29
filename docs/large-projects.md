@@ -23,9 +23,11 @@ they read are generated, and each build round builds only them (and the tests wh
 rest of the spec is kept as it is. (`init --select` still reads the whole project once, to write a spec for every
 source, and fits only the part.)
 
-On jaffle-shop, `fit --select orders+` builds 8 of the 13 models in three seconds. On a large project it is the
-difference between an hour a round and a minute: fix what a part of the project needs, then let one full `fit`
-confirm the whole.
+On jaffle-shop, `fit --select orders+` builds 8 of the 13 models in three seconds. On GitLab's project (2,912 models,
+dbt 2.0, an 8-core machine), `fit --select fct_crm_opportunity` fits its 62 nodes in about 40 minutes, where a full
+`fit` takes several hours: a round of the whole project takes most of an hour. Most of what is left is dbt itself, which
+reads the whole project each time it runs. Fix what a part of the project needs, then let one full `fit` confirm the
+whole.
 
 ## Keep the spec in a folder: `--split`
 
