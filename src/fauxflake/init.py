@@ -3909,7 +3909,8 @@ def check(manifest: dict, spec, database: str) -> list[str]:
             continue
         if set(table["columns"]) == {"_LOADED_AT"} and have.columns:
             continue  # (read only with `select *`, or by models whose Jinja needs data to compile: what it holds is learned by running them)
+        held = {c.strip('"').upper() for c in have.columns}  # (`"Closed_as_of_Date_$"`, as running the models found it)
         for col in table["columns"]:
-            if col not in have.columns:
+            if col.strip('"').upper() not in held:
                 problems.append(f"{name}.{col}: used by the project, missing from the spec")
     return sorted(problems)  # (in the same order whichever dbt wrote the manifest)

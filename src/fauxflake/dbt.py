@@ -75,10 +75,19 @@ def run_dbt(cmd: list[str], echo: bool = True) -> Outcome:
                 rows.append({"unique_id": node.unique_id, "status": str(r.status), "message": r.message,
                              "compiled_code": getattr(node, "compiled_code", None)})
         return Outcome(bool(result.success), str(result.exception) if result.exception else "", rows)
+    import shutil
     import subprocess
     import sys
     import time
 
+    at = cmd.index("--target-path") + 1 if "--target-path" in cmd else None
+    target = Path(cmd[at]) if at else None
+    if target is not None and not target.is_absolute() and "--project-dir" in cmd:
+        target = Path(cmd[cmd.index("--project-dir") + 1]) / target
+    for kept in ("warehouse", "compile"):
+        # dbt 2.0 keeps the columns it found in the warehouse from one run to the next, as Snowflake's tables
+        # keep theirs; here the data is generated again, columns and all, so what it found last time is stale
+        shutil.rmtree(target / "private" / "metadata" / kept, ignore_errors=True) if target is not None else None
     started = time.time()
     proc = subprocess.Popen([sys.executable, "-c", "from dbt.cli.main import cli; cli()", *cmd], stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, errors="replace", env=os.environ.copy())
@@ -92,8 +101,7 @@ def run_dbt(cmd: list[str], echo: bool = True) -> Outcome:
             errors.append(line.strip())
     proc.wait()
     rows = []
-    at = cmd.index("--target-path") + 1 if "--target-path" in cmd else None
-    path = Path(cmd[at]) / "run_results.json" if at else None
+    path = target / "run_results.json" if target is not None else None
     if path is not None and path.exists() and path.stat().st_mtime >= started - 1:  # (written by this command)
         rows = [{k: r.get(k) for k in ("unique_id", "status", "message", "compiled_code")}
                 for r in json.loads(path.read_text()).get("results", [])]

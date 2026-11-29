@@ -60,6 +60,10 @@ def test_check_finds_columns_the_spec_does_not_generate(emu, spec):
     assert check(manifest, broken, "ANALYTICS") == [
         "RAW.SHOP.EVENTS: used by the project, missing from the spec",
         "RAW.SHOP.ORDERS.CHANNEL: used by the project, missing from the spec"]
+    quoted = upsert_spec(spec)
+    columns = quoted.tables["RAW.SHOP.ORDERS"].columns
+    columns['"Channel"'] = columns.pop("CHANNEL")  # (the name as running the models found it)
+    assert check(manifest, quoted, "ANALYTICS") == []
 
 
 def test_udfs_from_the_spec_are_callable(emu, spec):
@@ -114,3 +118,26 @@ def test_check_passes_a_spec_for_a_source_read_only_with_star_beside_a_model_tha
     spec.write_text(spec.read_text().replace("      _LOADED_AT: {gen: loaded_at}\n", ""))
     out = CliRunner().invoke(main, ["check", "--project-dir", str(tmp_path), "--spec", str(spec)])
     assert out.exit_code == 0, out.output  # (what `select *` reads is learned by running the model, not told here)
+
+
+def test_a_model_sees_the_columns_a_source_has_now_not_the_ones_an_earlier_run_found(emu, tmp_path):
+    # dbt 2.0 keeps the columns it found in the warehouse from run to run; here a source is generated again with more
+    # (`fit` learned them), and `dbt_utils.star` over it must list them all (Mattermost's cloud_portal_pageview_events)
+    from fauxflake.dbt import DbtProject, emulator_output
+
+    (tmp_path / "models").mkdir()
+    (tmp_path / "dbt_project.yml").write_text("name: p\nprofile: p\nversion: '1.0.0'\nconfig-version: 2\n")
+    (tmp_path / "models" / "sources.yml").write_text(
+        "version: 2\nsources:\n  - name: shop\n    database: RAW\n    schema: SHOP\n    tables:\n      - name: things\n")
+    (tmp_path / "models" / "listed.sql").write_text(
+        "select {% for c in adapter.get_columns_in_relation(source('shop', 'things')) %}{{ c.name }}"
+        "{% if not loop.last %}, {% endif %}{% endfor %} from {{ source('shop', 'things') }}\n")
+    emu.ensure_database("RAW", "SHOP")
+    cur = emu.cursor()
+    cur.execute("create or replace table RAW.SHOP.THINGS (ID int)")
+    project = DbtProject(tmp_path, emulator_output(emu.port, "ANALYTICS"))
+    assert project.invoke(["run"])
+    cur.execute("create or replace table RAW.SHOP.THINGS (ID int, NAME varchar)")
+    assert project.invoke(["run"])
+    cur.execute("select * from ANALYTICS.CI.LISTED")
+    assert [c[0] for c in cur.description] == ["ID", "NAME"]
