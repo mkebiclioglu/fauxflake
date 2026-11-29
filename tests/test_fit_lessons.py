@@ -1216,6 +1216,18 @@ def test_a_document_field_made_up_as_text_and_read_as_an_object_becomes_one():
     assert not f.made_up_text_read_as_a_document("m", '100071 (22000): Failed to cast variant value "groups_80272ae923bf" to OBJECT')
 
 
+def test_a_document_field_made_up_as_text_and_also_parsed_as_json_becomes_an_object():
+    # Flipside's silver__streamline_receipts: OBJECT_KEYS(execution_outcome:outcome:status:Failure), while another
+    # model hands the same field to PARSE_JSON (`Failure~json`), which made it JSON text of the made-up value
+    tables = {"RAW.N.RECEIPTS": {"columns": {"DATA": {"gen": "object", "fields": {
+        "outcome.status.Failure": {"gen": "template", "template": "failure_{hex}"},
+        "outcome.status.Failure~json": {"gen": "template", "template": "failure_{hex}"}}}}}}
+    f = fitter(tables=tables)
+    f.sources_of = lambda uid: ["RAW.N.RECEIPTS"]
+    assert f.made_up_text_read_as_a_document("m", 'Failed to cast variant value "failure_f4473780d07f" to OBJECT')
+    assert tables["RAW.N.RECEIPTS"]["columns"]["DATA"]["fields"] == {"outcome.status.Failure": {"gen": "object", "fields": {}}}
+
+
 class _Duck:
     def execute(self, *a):
         return self

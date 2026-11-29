@@ -2760,6 +2760,9 @@ def analyse(manifest: dict, database: str) -> Analysis:
                 joins.append((inside, (there[0], there[1], "")))
         if not here:
             continue
+        if here[0] in uses and here[1] not in uses[here[0]].columns and re.fullmatch(r"\w+", here[1]):
+            # (a column a test names in a model that only passes its source through, `select *`: the source holds it)
+            uses[here[0]].add(here[1])
         if meta["name"] == "unique":
             votes = keyed.setdefault(here[0], {})
             votes[here[1]] = votes.get(here[1], 0) + 1

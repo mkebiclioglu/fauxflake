@@ -2800,9 +2800,14 @@ class Fitter:
                 fields = held.get("fields") if held.get("gen") == "object" else None
                 for path, field in list((fields or {}).items()):
                     last = re.split(r"[.\[\]~]+", path.rstrip("[]"))[-1] if path else ""
-                    if last != name or field.get("gen") != "template" or field.get("template") != f"{name}_{{hex}}" \
-                            or any(other.startswith((path + ".", path + "[", path + "~")) for other in fields):
+                    # (`status.Failure~json` beside it: the same made-up text, also handed to PARSE_JSON somewhere. An
+                    # object is what both read, PARSE_JSON of one giving it back: that entry goes, or it writes text)
+                    texts = [other for other in fields if other == path + "~json" and fields[other].get("gen") == "template"]
+                    if last.lower() != name or field.get("gen") != "template" or field.get("template") != f"{name}_{{hex}}" \
+                            or any(other.startswith((path + ".", path + "[", path + "~")) and other not in texts for other in fields):
                         continue
+                    for other in texts:
+                        del fields[other]
                     fields[path] = copy.deepcopy(made)
                     self.retyped.add(table)
                     self.learned.append(f"{table}.{column}: {path} read as an {m.group('kind').lower()}, generated as one.")
@@ -4047,7 +4052,18 @@ class Fitter:
                     continue
                 message = r.get("message") or ""
                 if node["resource_type"] == "test" and self.models_only:
-                    continue  # (what the data should be like is the user's to say in the spec: a failing test is reported, not taught)
+                    # (what the data should be like is the user's to say in the spec: a failing test is reported, not
+                    # taught. A test whose own SQL fails is another thing: it reads a view that cannot be read, as
+                    # `'name_1a2b' is not recognized` where the view casts the generated text to a number)
+                    compiled = self._compiled(project, node) if r["status"] == "error" else None
+                    if compiled:
+                        self.sql_of[node["unique_id"]] = compiled
+                        self.trees.pop(node["unique_id"], None)
+                        if self.learn(node["unique_id"], message) or self.learn_upstream(node["unique_id"], message):
+                            tested = nodes.get(node.get("attached_node") or "")
+                            if tested:
+                                again.add(tested["name"])
+                    continue
                 if node["resource_type"] == "test":
                     # (whatever comes of it: dbt skipped what is downstream of the model it tests, which the next round builds)
                     tested = nodes.get(node.get("attached_node") or "") or next(
@@ -4113,6 +4129,8 @@ class Fitter:
                 node = nodes.get(r["unique_id"], {})
                 if node.get("resource_type") == "test" and node.get("name") in expected:
                     continue
+                if (node.get("config") or {}).get("materialized") == "ephemeral":
+                    continue  # (dbt 2.0 lists an ephemeral model as skipped; dbt-core leaves it out: nothing is built)
                 outcome[r["unique_id"]] = (node.get("resource_type", "other"), r["status"], (r.get("message") or "").strip())
             counts: dict[str, int] = {}
             for kind, status, _ in outcome.values():

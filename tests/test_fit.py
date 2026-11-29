@@ -32,7 +32,7 @@ def test_init_learns_the_spec_by_running_the_project(tmp_path, monkeypatch):
     assert "udfs" not in spec
     # a test about production data is listed, not hidden
     assert spec["dbt"]["expected_failures"] == ["no_small_totals"]
-    assert "6/6 models" in out.output and "expected_failures" in out.output
+    assert "generated data: 7/7 models" in out.output and "expected_failures" in out.output
     # a model that built with no rows said what the data lacked: the names the project's own list of quarters holds
     assert set(columns["FISCAL_QUARTER"]["values"]) == {"FY24-Q1", "FY24-Q2", "FY24-Q3"}
     assert "came out empty" in out.output
@@ -68,6 +68,42 @@ def test_init_fixes_what_keeps_models_from_building_and_reports_failing_tests(tm
     out = CliRunner().invoke(main, ["init", "--project-dir", str(PROJECT), "--spec", str(spec_path)])
     assert out.exit_code == 0, out.output
     spec = yaml.safe_load(spec_path.read_text())
-    assert "6/6 models" in out.output  # every model builds
+    assert "generated data: 7/7 models" in out.output  # every model builds (an ephemeral one is built into the others)
     assert "expected_failures" not in (spec.get("dbt") or {})  # a test that fails on the data is the user's to look at
     assert "no_small_totals" in out.output
+
+
+def test_a_view_that_fails_only_when_a_test_reads_it_is_fixed_like_a_model(tmp_path, monkeypatch):
+    # GitLab's prep_recurring_charge_api_sandbox: a view unions an id generated as a number with text, which fails
+    # when it is read, by its tests, not when it is created. The passes do not run it here (as in a refit of others)
+    (tmp_path / "models").mkdir()
+    (tmp_path / "dbt_project.yml").write_text("name: unioned\nversion: '1.0.0'\nprofile: unioned\n"
+                                              "models:\n  unioned:\n    +materialized: view\n")
+    (tmp_path / "models" / "schema.yml").write_text("""
+sources:
+  - name: zuora
+    database: RAW
+    tables: [{name: rate_plan_charge}, {name: manual_allocation}]
+models:
+  - name: charges
+    columns:
+      - name: product_details_id
+        data_tests: [not_null]
+""")
+    (tmp_path / "models" / "charges.sql").write_text("""
+select product_rate_plan_charge_id as product_details_id, mrr::number as mrr from {{ source('zuora', 'rate_plan_charge') }}
+union
+select dim_product_detail_id::varchar as product_details_id, mrr::number as mrr from {{ source('zuora', 'manual_allocation') }}
+""")
+    (tmp_path / "only.txt").write_text("none_of_them")
+    monkeypatch.setenv("FAUXFLAKE_FIT_ONLY", str(tmp_path / "only.txt"))
+    spec_path = tmp_path / "fauxflake.yml"
+    runner = CliRunner()
+    assert runner.invoke(main, ["init", "--project-dir", str(tmp_path), "--spec", str(spec_path)]).exit_code == 0
+    spec = yaml.safe_load(spec_path.read_text())
+    spec["tables"]["RAW.ZUORA.RATE_PLAN_CHARGE"]["columns"]["PRODUCT_RATE_PLAN_CHARGE_ID"] = {"gen": "sequence"}
+    spec_path.write_text(yaml.safe_dump(spec, sort_keys=False))
+    out = runner.invoke(main, ["fit", "--project-dir", str(tmp_path), "--spec", str(spec_path)])
+    assert out.exit_code == 0, out.output
+    assert "generated data: 1/1 models, seeds and snapshots build; 1/1 tests pass" in out.output
+    assert "retyped" in out.output  # (one side of the union or the other, as the error names it)

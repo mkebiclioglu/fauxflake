@@ -462,6 +462,25 @@ def test_a_tables_key_is_what_most_unique_tests_come_down_to_not_a_dimension_of_
     assert tables["RAW.S.ITEMS"]["columns"]["COLOR"]["gen"] != "hash_id"
 
 
+def test_the_columns_tests_name_in_a_model_that_passes_its_source_through_are_the_sources():
+    # GitLab's sheetload_sdr_bdr_metric_targets_source: `select * from source`, and `not_null` on `metric` and `target`
+    from fauxflake.init import build_spec
+
+    def not_null(column):
+        return {"resource_type": "test", "attached_node": "model.p.targets", "column_name": column,
+                "depends_on": {"nodes": ["model.p.targets"]}, "test_metadata": {"name": "not_null", "kwargs": {"column_name": column}}}
+
+    manifest = {
+        "sources": {"source.p.s.targets": {"database": "RAW", "schema": "S", "name": "targets", "identifier": "targets", "columns": {}}},
+        "nodes": {
+            "model.p.targets": {"resource_type": "model", "depends_on": {"nodes": []}, "relation_name": "A.B.TARGETS",
+                                "compiled_code": "with source as (select * from raw.s.targets) select * from source"},
+            "test.p.a": not_null("metric"), "test.p.b": not_null("target"),
+        },
+    }
+    assert set(build_spec(manifest, "A")[0]["tables"]["RAW.S.TARGETS"]["columns"]) >= {"METRIC", "TARGET"}
+
+
 def test_a_refit_gives_back_its_key_to_a_table_whose_own_id_had_become_a_reference():
     # GitLab's spec: the opportunities keyed by their order type, and their id a reference to the twenty things the
     # snapshot is about; thirty thousand rows for twenty ids
