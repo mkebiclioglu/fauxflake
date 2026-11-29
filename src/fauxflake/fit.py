@@ -2498,6 +2498,13 @@ class Fitter:
         self.dirty |= changed
         return changed
 
+    def _names_its_lookup(self, sql_key: str, command: str) -> bool:
+        """dbt 2.0 does not say which model a lookup it runs while compiling is for: it is this model's when the
+        model's own code names what the lookup looks for (`schema=["mm_mobile_prod"]`)."""
+        raw = (self.nodes.get(sql_key, {}).get("raw_code") or "").lower()
+        said = emulator.objects._TRAILING_COMMENT.sub("", command)
+        return any(f"'{v}'" in raw or f'"{v}"' in raw for v in {v.lower() for v in re.findall(r"'([\w$]+)'", said)})
+
     def looked_for(self, sql_key: str) -> bool:
         """The model's Jinja asked the warehouse which tables a schema holds (and for which names),
         found none, and compiled to nothing. Give it the tables it asked for by name."""
@@ -2505,7 +2512,8 @@ class Fitter:
         if not name:
             return False
         changed = False
-        for command in [c for c in emulator.EMPTY_LOOKUPS if f'"node_id": "{sql_key}"' in c or f".{name}\"" in c]:
+        for command in [c for c in emulator.EMPTY_LOOKUPS if f'"node_id": "{sql_key}"' in c or f".{name}\"" in c
+                        or ('"node_id"' not in c and self._names_its_lookup(sql_key, c))]:
             try:
                 tree = sqlglot.parse_one(emulator.objects._TRAILING_COMMENT.sub("", command), read="snowflake")
             except Exception:  # noqa: BLE001

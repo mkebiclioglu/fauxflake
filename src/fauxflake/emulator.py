@@ -209,13 +209,16 @@ def _undo(cursor, restore: bool) -> None:  # noqa: ANN001, FBT001
 
 EMPTY_LOOKUPS: list[str] = []  # INFORMATION_SCHEMA queries that found nothing: what a project's macros looked for
 _LOOKUP = re.compile(r"(?i)information_schema\s*\.\s*(tables|columns)\b")
+_COMPILED_BY_DBT2 = re.compile(r'"dbt_version": "2\.')
 
 
 def _note_empty_lookup(cursor, command: str) -> None:  # noqa: ANN001
     """Projects find their inputs by asking the warehouse (`get_relations_by_pattern` and the like).
     When such a query comes back empty, `fauxflake init` wants to know what it asked for."""
-    if '"node_id": "model.' not in command or not _LOOKUP.search(command) or len(EMPTY_LOOKUPS) >= 20000:
-        return  # dbt's own bookkeeping queries carry no model
+    if not _LOOKUP.search(command) or len(EMPTY_LOOKUPS) >= 20000:
+        return
+    if '"node_id": "model.' not in command and not ('"node_id"' not in command and _COMPILED_BY_DBT2.search(command)):
+        return  # dbt's own bookkeeping queries carry no model (dbt 2.0's lookups while compiling carry none either)
     try:
         table = getattr(cursor, "_arrow_table", None)
         if table is not None and table.num_rows == 0 and command not in EMPTY_LOOKUPS:

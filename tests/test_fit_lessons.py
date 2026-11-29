@@ -98,6 +98,28 @@ def test_tables_a_model_looks_up_by_name_and_does_not_find_are_generated():
         emulator.EMPTY_LOOKUPS.clear()
 
 
+def test_on_dbt_2_a_lookup_is_the_model_s_whose_code_names_what_it_looks_for():
+    # dbt 2.0 runs a model's lookups while compiling, with no node in the query's comment
+    lookup = ('select distinct table_schema as "table_schema", table_name as "table_name" from RAW.information_schema.tables '
+              "where table_schema ilike 'mm_mobile_prod' and table_name not in ('TRACKS', 'USERS')\n"
+              '/* {"app": "dbt", "connection_name": "", "dbt_version": "2.0.0", "target_name": "prod"} */')
+    cursor = type("C", (), {"_arrow_table": type("T", (), {"num_rows": 0})()})()
+    emulator._note_empty_lookup(cursor, lookup)
+    emulator._note_empty_lookup(cursor, lookup.replace("2.0.0", "1.12.0"))  # (dbt-core's own, with no model: not one)
+    nodes = {"model.p.mobile": {"name": "mobile", "database": "ANALYTICS", "relation_name": "ANALYTICS.E.MOBILE", "depends_on": {"nodes": []},
+                                "raw_code": '{% set r = get_rudder_relations(schema=["mm_mobile_prod"]) %}'},
+             "model.p.other": {"name": "other", "database": "ANALYTICS", "relation_name": "ANALYTICS.E.OTHER", "depends_on": {"nodes": []},
+                               "raw_code": '{% set r = get_rudder_relations(schema=["portal_prod"]) %}'}}
+    f = fitter(nodes=nodes, project_relations=set(), existing={})
+    try:
+        assert emulator.EMPTY_LOOKUPS == [lookup]
+        assert not f.looked_for("model.p.other")
+        assert f.looked_for("model.p.mobile")
+        assert set(f.tables) == {"RAW.MM_MOBILE_PROD.EVENT"}
+    finally:
+        emulator.EMPTY_LOOKUPS.clear()
+
+
 def test_a_cast_teaches_only_about_what_it_reads_as_it_is():
     tree = parse("select split_part(regexp_substr(q, 'auc=[0-9]+'), '=', 2)::int, coalesce(o.f:at_risk, false)::boolean, "
                  "coalesce(o.f:n::int, m), (a + b)::float from o")

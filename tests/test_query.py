@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from click.testing import CliRunner
@@ -666,7 +666,7 @@ def test_a_select_alias_given_to_date_trunc_in_where_is_read_as_its_expression(e
     cur.execute("create or replace table hires as select current_date() as event_date union all select '2020-01-15'::date")
     cur.execute("select current_date() as report_date, event_date from hires "
                 "where date_trunc('month', dateadd('month', -1, report_date)) < date_trunc('month', event_date) order by 2")
-    assert [r[1] for r in cur.fetchall()] == [datetime.now().date()]
+    assert [r[1] for r in cur.fetchall()] == [datetime.now(timezone.utc).date()]  # (the emulator's clock is in UTC)
 
 
 def test_a_union_of_a_star_beside_a_timestamp_tz_reads_its_plain_names_as_snowflake_does(emu):
