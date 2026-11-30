@@ -42,19 +42,26 @@ Failing tests state facts about production data (row counts, values that must ap
 Snowflake too), and 21 read columns and views fauxflake has been fixed for since, not yet measured again.
 
 On dbt 2.0.13, the same projects migrated with dbt Labs' `dbt-autofix` (`deprecations --all`, then
-`packages --force-upgrade`), from an empty spec:
+`packages --force-upgrade`), from an empty spec with `init --split` (every spec file checked against the schema, and
+`check`, `sample` and `repro` run on each):
 
 | project | models, seeds and snapshots that build | tests that pass |
 | --- | --- | --- |
 | Meltano squared | 46/46 | 140/161 |
 | dbt-snowflake-monitoring | 28/28 | 3/5 |
-| Mattermost, legacy `snowflake-dbt` | 250/250 | 17/18 |
-| Mattermost, `mattermost-analytics` | 226/226 | 416/431 |
-| Flipside NEAR | 60 of 64 | 59 of 469 |
+| Mattermost, legacy `snowflake-dbt` | 249/249 | 17/18 |
+| Mattermost, `mattermost-analytics` | 274/274 | 444 or 445 of 460 |
+| [The Tuva Project](https://github.com/tuva-health/tuva) | 662/662 | 453/453 |
+| GitLab analytics | 3,039/3,046 | 4,755/5,023 |
+| Flipside NEAR | 63 of 64 | 61 of 469 |
 
-`mattermost-analytics` needs dbt_project_evaluator 2.0 on dbt 2.0, so its package versions, and its counts, differ
-from the dbt-core run; its ephemeral models are not counted. [jaffle-shop](https://github.com/mkebiclioglu/fauxflake/tree/main/examples/jaffle-shop),
-which needs dbt 2.0, builds in full (13 models, 27 of 27 data tests and 3 unit tests).
+GitLab's spec was fitted from the dbt-core one with `fauxflake fit` (4 h 23 min, 30 GB of memory at the peak); a
+plain `fauxflake build` of it then takes 45 minutes. Of its 7 models that do not build, 6 follow the seventh, which
+dbt 2.0 renders differently from dbt-core: it passes `quote_identifiers = TRUE` to `dbt_utils.pivot`, which dbt-core's
+Jinja reads as undefined (so the pivot's columns are not quoted) and dbt 2.0 reads as true. The columns are then quoted
+in lower case, and the model's unquoted names for them do not match, on Snowflake too. Ephemeral models are not
+counted. [jaffle-shop](https://github.com/mkebiclioglu/fauxflake/tree/main/examples/jaffle-shop), which needs dbt 2.0,
+builds in full (13 models, 27 of 27 data tests and 3 unit tests).
 
 ## The same rows on both engines
 

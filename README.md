@@ -118,9 +118,9 @@ the tag, and so does the emulator.</sub>
 ```yaml
 - uses: actions/checkout@v7
   with: {fetch-depth: 0}
-- uses: mkebiclioglu/fauxflake@v0.6.1
+- uses: mkebiclioglu/fauxflake@v0.6.2
   with: {command: build}
-- uses: mkebiclioglu/fauxflake@v0.6.1
+- uses: mkebiclioglu/fauxflake@v0.6.2
   with: {command: simulate, args: --days 14}
 ```
 

@@ -11,11 +11,11 @@ runs one command:
 ```yaml
 - uses: actions/checkout@v7
   with: {fetch-depth: 0}
-- uses: mkebiclioglu/fauxflake@v0.6.1
+- uses: mkebiclioglu/fauxflake@v0.6.2
   with: {command: check}      # the spec still covers what the models read
-- uses: mkebiclioglu/fauxflake@v0.6.1
+- uses: mkebiclioglu/fauxflake@v0.6.2
   with: {command: build}
-- uses: mkebiclioglu/fauxflake@v0.6.1
+- uses: mkebiclioglu/fauxflake@v0.6.2
   with: {command: simulate, args: --days 14}
 ```
 
