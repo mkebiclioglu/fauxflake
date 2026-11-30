@@ -1051,6 +1051,22 @@ def test_numbers_beside_references_to_a_text_key_become_references_when_a_union_
     assert "generated as a reference" in f.learned[-1]
 
 
+def test_references_read_as_numbers_side_by_side_do_not_turn_each_other_back():
+    ref = {"gen": "fk", "ref": "RAW.T.SERVER", "skew": 1.5, "length": 26}
+    tables = {
+        "RAW.T.SERVER": {"columns": {"USER_ID": {"gen": "hash_id", "named": ["93mykbogbjfrbbdqphx3zhze5c"], "length": 26}}},
+        "RAW.T.BOARDS": {"columns": {"USER_ID": dict(ref)}},
+        "RAW.T.BLOCKS": {"columns": {"USER_ID": dict(ref)}},
+    }
+    f = fitter(tables=tables)
+    f.sources_of, f.origins = lambda uid: ["RAW.T.BLOCKS", "RAW.T.BOARDS"], lambda uid, name, strict=False: [name]
+    # (the first was made a number of its own, and then the second, finding a number beside it, made it a reference
+    # again: the same two lessons every round, and the failure never went away)
+    assert f.retype_column("model.p.daily", "USER_ID", "BIGINT")
+    assert {tables[t]["columns"]["USER_ID"]["gen"] for t in ("RAW.T.BOARDS", "RAW.T.BLOCKS")} == {"dist"}
+    assert not f.retype_column("model.p.daily", "USER_ID", "BIGINT")  # learned once
+
+
 def test_only_the_tables_the_spec_changed_and_those_that_refer_to_them_are_generated_again():
     class Spec:
         tables = {"RAW.T.A": 1, "RAW.T.B": 1, "RAW.T.C": 1}

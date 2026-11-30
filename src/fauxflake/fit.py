@@ -804,7 +804,9 @@ class Fitter:
     def sources_of(self, uid: str) -> list[str]:
         """The generated tables a model reads, directly or through the models before it."""
         ancestors = self._ancestors(uid)
-        out = [self.source_names[dep] for dep in ancestors if dep in self.source_names]
+        # (in a fixed order: a set of names comes out in another order in every process, and lessons about the tables
+        # read side by side were learned differently from one run to the next)
+        out = [self.source_names[dep] for dep in sorted(ancestors) if dep in self.source_names]
         for node_id in [uid, *sorted(a for a in ancestors if a.startswith(("model.", "snapshot.")))]:
             tree = self.tree(node_id) if node_id in self.sql_of else None
             if tree is not None:  # and tables it, or a model before it, names without source()
@@ -1169,8 +1171,9 @@ class Fitter:
                     # the model reads the same column of other tables too, and there it holds plain numbers (a UNION
                     # of event tables takes the type of the first): those are the odd ones out. They refer to the
                     # same key, as this one does, and the UNION is of text
+                    own = self.__dict__.setdefault("own_numbers", set())  # columns found below to be numbers of their own
                     odd = [t for t in tables if t != table and (self.tables[t].get("columns") or {}).get(name, {}).get("gen") == "dist"
-                           and not self.tables[t]["columns"][name].get("unique")
+                           and not self.tables[t]["columns"][name].get("unique") and (t, name) not in own
                            and str(self.tables[t]["columns"][name].get("type", "BIGINT")).upper() in ("BIGINT", "DOUBLE", "INTEGER")]
                     for other in odd:
                         self.tables[other]["columns"][name] = {k: v for k, v in gen.items() if k in ("gen", "ref", "skew", "length", "null_rate")}
@@ -1184,6 +1187,7 @@ class Fitter:
                     # a number: it does not hold that key. A number of its own
                     columns[name] = guess(column_name(name), hint) if guess(column_name(name), hint).get("gen") == "dist" else \
                         {"gen": "dist", "type": "BIGINT" if hint == "BIGINT" else "DOUBLE", "p": [0, 1], "v": [1, 1000]}
+                    own.add((table, name))  # (and not an odd one out, made a reference again by the next table read beside it)
                     self.retyped.add(table)
                     self.learned.append(f"{table}.{name}: read as a number, but {gen['ref']}.{key} which it was taken to refer to "
                                         "holds text; generated as a number of its own.")
