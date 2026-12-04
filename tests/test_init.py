@@ -400,7 +400,6 @@ def test_pieces_of_a_split_text_that_rows_are_kept_by_are_generated():
 
 
 def test_an_id_asked_for_by_name_through_a_foreign_key_exists_in_the_table_it_refers_to(emu, tmp_path):
-    from fauxflake.generate import Warehouse
     from fauxflake.init import build_spec
 
     def source(name):
@@ -1223,8 +1222,6 @@ def test_a_join_on_surrogate_keys_of_several_columns_links_what_they_are_made_of
 
 
 def test_a_column_joined_to_the_domain_of_an_email_holds_the_domain_addresses_are_at():
-    from fauxflake.init import MAILBOX
-
     uses, *_ = _scan({"a.b.link": "select l.id, a.id from raw.t.lead l left join raw.t.account a "
                                   "on a.domain = split_part(l.email, '@', 2) where a.id is not null"},
                      ["RAW.T.LEAD", "RAW.T.ACCOUNT"])

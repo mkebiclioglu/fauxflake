@@ -997,6 +997,3 @@ class Warehouse:
             delete from {t.sql} where rowid in (
               select rowid from (select rowid, row_number() over (partition by "{key}" order by {order}) rn from {t.sql})
               where rn > 1)""")
-
-    def row_counts(self) -> dict[str, int]:
-        return {t: self.cur.execute(f"select count(*) from {quoted(t)}").fetchone()[0] for t in self.spec.tables}

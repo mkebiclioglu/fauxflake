@@ -1093,24 +1093,6 @@ _READ_ONCE_OVERLOADED = ("_sf_object_insert", "_sf_array_sort")
 _READ_ONCE = ("_sf_num_text", "_sf_int", "_sf_text", "_sf_element", "_sf_object_keys", "_sf_typeof", "_sf_jv", "_sf_list", "_sf_floats", "_sf_get", "_sf_get_text",
               "_sf_scalar_text", "_sf_json_doc", "_sf_array_distinct", "_sf_vector_in", "_sf_vector_reduce", "_sf_vector_avg", "_sf_vector_pair",
               "_sf_vector_cosine", "_sf_vector_l2", "_sf_vector_inner", "_sf_vector_l1")
-_AGGREGATES = re.compile(r"(?i)\b(sum|count|min|max|avg|list|array_agg|string_agg|bit_xor|bit_or|bit_and|first|last|any_value|approx_\w+|"
-                         r"hll\w*|reservoir_quantile|quantile\w*|mode|median|stddev\w*|var_\w+|variance|corr|covar\w*|regr_\w+|"
-                         r"kurtosis\w*|skewness|bool_and|bool_or|arg_max|arg_min|max_by|min_by|histogram|entropy|product|fsum|"
-                         r"sumkahan|kahan_sum|listagg|group_concat|_fxpy_\w*agg\w*)\s*\(")
-
-
-def _mentions_twice(statement: str) -> bool:
-    """A single-signature macro whose body names one of its arguments more than once (see _once)."""
-    m = re.match(r"(?s)create or replace macro \S+?\(([^()]*)\) as (.*)$", statement)
-    if m is None or not m.group(1).strip():
-        return False
-    body = m.group(2)
-    if re.match(r"(?is)\s*table\b", body) or re.search(r"(?i)\bselect\b", body) or "_tzg_" in statement.split(" as ", 1)[0] \
-            or _AGGREGATES.search(body):
-        return False  # (a table macro; a subquery or an aggregate, which a lambda may not hold; the grouped TIMESTAMP_TZ forms)
-    return any(len(re.findall(r"(?<![\w.'])" + re.escape(a.strip()) + r"(?![\w'])", body)) > 1 for a in m.group(1).split(","))
-
-
 # every macro reads each argument once: DuckDB writes an argument out at each mention, so a macro nested in itself (or
 # in another that names its argument twice) grows exponentially as it binds, outside DuckDB's memory limit
 MACROS = [_once(m) if re.match(r"create or replace macro \S*\.(" + "|".join(_READ_ONCE) + r")\(", m) else m for m in MACROS]
@@ -5022,7 +5004,7 @@ _ARRAY_MAKERS = {
     "ARRAY_CONSTRUCT", "ARRAY_CONSTRUCT_COMPACT", "ARRAY_AGG", "ARRAY_APPEND", "ARRAY_CAT", "ARRAY_COMPACT", "ARRAY_DISTINCT",
     "ARRAY_EXCEPT", "ARRAY_INSERT", "ARRAY_INTERSECTION", "ARRAY_PREPEND", "ARRAY_REMOVE", "ARRAY_REMOVE_AT", "ARRAY_SLICE",
     "ARRAY_SORT", "ARRAY_UNIQUE_AGG", "ARRAY_UNION_AGG", "ARRAY_FLATTEN", "ARRAY_GENERATE_RANGE", "ARRAY_REVERSE", "ARRAYS_ZIP",
-    "TO_ARRAY", "STRTOK_TO_ARRAY", "SPLIT", "OBJECT_KEYS", "REGEXP_SUBSTR_ALL", "ARRAY", "ARRAY_CONCAT", "ARRAY_UNIQUE_AGG",
+    "TO_ARRAY", "STRTOK_TO_ARRAY", "SPLIT", "OBJECT_KEYS", "REGEXP_SUBSTR_ALL", "ARRAY", "ARRAY_CONCAT",
     "STRTOK_SPLIT_TO_TABLE", "ARRAYAGG", "STR_TO_ARRAY", "STRING_TO_ARRAY", "ARRAY_TO_ARRAY",
 }
 _OBJECT_MAKERS = {"OBJECT_CONSTRUCT", "OBJECT_CONSTRUCT_KEEP_NULL", "OBJECT_AGG", "OBJECT_INSERT", "OBJECT_DELETE", "OBJECT_PICK",

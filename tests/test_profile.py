@@ -1,6 +1,5 @@
 """Round trip: generate from a spec, profile the result like prod, compare."""
 
-import shutil
 from datetime import datetime
 
 import snowflake.connector

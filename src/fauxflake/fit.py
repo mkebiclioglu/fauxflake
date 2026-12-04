@@ -559,8 +559,6 @@ class Fitter:
 
     def undeclared_in(self, sql_key: str, database: str) -> bool:
         """Generate the three-part relations of `database` a model names and nothing provides."""
-        from . import catalog
-
         t, node = self.tree(sql_key), self.nodes.get(sql_key)
         if t is None or node is None:
             return False
@@ -2826,7 +2824,7 @@ class Fitter:
         changed = False
         for table in self.sources_of(sql_key):
             columns = self.tables[table].get("columns") or {}
-            for name in dict.fromkeys(n for name in names for n in [name, *self.origins(sql_key, name)]):
+            for name in dict.fromkeys(n for said in names for n in [said, *self.origins(sql_key, said)]):
                 d = columns.get(name)
                 if not d or d.get("gen") != "dist" or not d.get("v") or min(d["v"]) > 0:
                     continue

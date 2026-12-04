@@ -119,7 +119,6 @@ WINDOW_BUILTINS = {"row_number", "rank", "dense_rank", "lag", "lead", "first_val
 class Scorer:
     def __init__(self) -> None:
         import duckdb  # noqa: F401
-        from fakesnow.instance import FakeSnow
 
         logging.getLogger("sqlglot").setLevel(logging.CRITICAL)
         from fauxflake import emulator
@@ -174,7 +173,7 @@ def _functions(node):
     if isinstance(node, dict):
         if node.get("class") in ("FUNCTION", "WINDOW") and node.get("function_name"):
             if not node.get("is_operator"):
-                yield f'{node.get("schema") + "." if node.get("schema") and False else ""}{node["function_name"]}'.lower()
+                yield node["function_name"].lower()
         for v in node.values():
             yield from _functions(v)
     elif isinstance(node, list):
@@ -269,7 +268,6 @@ def execute(project_dir: Path, rendered: Path, json_path: str | None, max_passes
     import graphlib
 
     import sqlglot
-    from fakesnow.instance import FakeSnow
     from sqlglot import exp
 
     from fauxflake import emulator

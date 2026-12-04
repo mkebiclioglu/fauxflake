@@ -711,8 +711,6 @@ def stand_in(duck, name: str, statement: str, keeps: dict[str, str] | None = Non
 
 
 def _hide_stand_ins(duck) -> None:  # noqa: ANN001
-    from fakesnow.transforms import show
-
     STANDINS.clear()
     duck.execute(f"create or replace table {_STANDINS_TABLE} (name varchar)")
     relations.ensure(duck)
@@ -1343,7 +1341,6 @@ def _patch_fakesnow() -> None:
                 return JSONResponse(body, status_code=response.status_code)
 
             server.app.router.routes[i] = Route(route.path, login_request, methods=list(route.methods or ["POST"]))
-    from starlette.responses import JSONResponse
 
     import fakesnow.rowtype as rowtype
 

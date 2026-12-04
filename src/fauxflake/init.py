@@ -3922,8 +3922,6 @@ class SelectsNothing(ValueError):
 def _scope(project, select: list[str]) -> set[str]:  # noqa: ANN001
     """The nodes `--select` picks, with everything they read, so that each has its inputs (from the manifest `dbt ls`
     leaves behind: nothing is compiled)."""
-    import json
-
     picked = project.select(select)
     if not picked:
         raise SelectsNothing(f"--select {' '.join(select)} selects no model, snapshot or seed")
@@ -3939,8 +3937,6 @@ def _scope(project, select: list[str]) -> set[str]:  # noqa: ANN001
 
 def _compiled(project, scope: set[str]) -> list[str]:  # noqa: ANN001
     """The models and snapshots of a scope, by name, as `dbt compile --select` takes them."""
-    import json
-
     nodes = json.loads((project.target_path / "manifest.json").read_text())["nodes"]
     return sorted({nodes[uid]["name"] for uid in scope if uid in nodes and nodes[uid]["resource_type"] in ("model", "snapshot")}) \
         or ["resource_type:model"]
